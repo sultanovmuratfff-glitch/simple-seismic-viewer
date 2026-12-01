@@ -1,0 +1,8 @@
+/target/
+/dist/
+/release-artifacts/
+/.git/
+/shots/
+MECHANICS.md
+mechanics.json
+.DS_Store

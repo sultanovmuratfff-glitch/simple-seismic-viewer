@@ -1,0 +1,71 @@
+FROM rust:1-slim-bookworm AS builder
+
+ARG TARGET=x86_64-unknown-linux-gnu
+ARG VERSION=0.1.0
+
+WORKDIR /src
+
+RUN set -eux; \
+    HOST_ARCH="$(dpkg --print-architecture)"; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends binutils ca-certificates; \
+    case "${TARGET}" in \
+      x86_64-unknown-linux-gnu) \
+        if [ "${HOST_ARCH}" != "amd64" ]; then \
+          apt-get install -y --no-install-recommends gcc-x86-64-linux-gnu libc6-dev-amd64-cross; \
+        fi; \
+        ;; \
+      aarch64-unknown-linux-gnu) \
+        if [ "${HOST_ARCH}" != "arm64" ]; then \
+          apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross; \
+        fi; \
+        ;; \
+      *) \
+        echo "Unsupported Linux target: ${TARGET}" >&2; \
+        exit 1; \
+        ;; \
+    esac; \
+    rm -rf /var/lib/apt/lists/*; \
+    rustup target add "${TARGET}"
+
+COPY Cargo.toml Cargo.lock LICENSE README.md ./
+COPY assets ./assets
+COPY src ./src
+
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    set -eux; \
+    HOST_ARCH="$(dpkg --print-architecture)"; \
+    case "${TARGET}" in \
+      x86_64-unknown-linux-gnu) \
+        ARCH_LABEL="x86_64"; \
+        if [ "${HOST_ARCH}" != "amd64" ]; then \
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=x86_64-linux-gnu-gcc; \
+          export CC_x86_64_unknown_linux_gnu=x86_64-linux-gnu-gcc; \
+          STRIP_BIN="x86_64-linux-gnu-strip"; \
+        else \
+          STRIP_BIN="strip"; \
+        fi; \
+        ;; \
+      aarch64-unknown-linux-gnu) \
+        ARCH_LABEL="arm64"; \
+        if [ "${HOST_ARCH}" != "arm64" ]; then \
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc; \
+          export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc; \
+          STRIP_BIN="aarch64-linux-gnu-strip"; \
+        else \
+          STRIP_BIN="strip"; \
+        fi; \
+        ;; \
+    esac; \
+    cargo build --release --locked --target "${TARGET}"; \
+    mkdir -p /out /pkg; \
+    cp "target/${TARGET}/release/ViscopuppyViewer" /pkg/ViscopuppyViewer; \
+    "${STRIP_BIN}" /pkg/ViscopuppyViewer; \
+    cp LICENSE README.md /pkg/; \
+    ARCHIVE="ViscopuppyViewer-${VERSION}-linux-${ARCH_LABEL}.tar.gz"; \
+    tar -C /pkg -czf "/out/${ARCHIVE}" ViscopuppyViewer LICENSE README.md; \
+    (cd /out && sha256sum "${ARCHIVE}" > "${ARCHIVE}.sha256")
+
+FROM scratch AS export
+COPY --from=builder /out/ /

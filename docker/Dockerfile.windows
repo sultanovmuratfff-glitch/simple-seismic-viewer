@@ -1,0 +1,34 @@
+FROM rust:1-slim-bookworm AS builder
+
+ARG VERSION=0.1.0
+
+WORKDIR /src
+
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends mingw-w64 zip ca-certificates; \
+    rm -rf /var/lib/apt/lists/*; \
+    rustup target add x86_64-pc-windows-gnu
+
+COPY Cargo.toml Cargo.lock LICENSE README.md ./
+COPY assets ./assets
+COPY src ./src
+
+ENV CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
+    CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc \
+    AR_x86_64_pc_windows_gnu=x86_64-w64-mingw32-ar
+
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    set -eux; \
+    cargo build --release --locked --target x86_64-pc-windows-gnu; \
+    mkdir -p /out /pkg; \
+    cp target/x86_64-pc-windows-gnu/release/ViscopuppyViewer.exe /pkg/ViscopuppyViewer.exe; \
+    x86_64-w64-mingw32-strip /pkg/ViscopuppyViewer.exe; \
+    cp LICENSE README.md /pkg/; \
+    ARCHIVE="ViscopuppyViewer-${VERSION}-windows-x86_64.zip"; \
+    (cd /pkg && zip -9 "/out/${ARCHIVE}" ViscopuppyViewer.exe LICENSE README.md); \
+    (cd /out && sha256sum "${ARCHIVE}" > "${ARCHIVE}.sha256")
+
+FROM scratch AS export
+COPY --from=builder /out/ /

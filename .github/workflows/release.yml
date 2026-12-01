@@ -1,0 +1,205 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (defaults to Cargo.toml version)"
+        required: false
+        default: ""
+        type: string
+      build_linux_x86_64:
+        description: "Build Linux x86_64 (.tar.gz in Docker)"
+        required: false
+        default: true
+        type: boolean
+      build_linux_arm64:
+        description: "Build Linux arm64 (.tar.gz in Docker)"
+        required: false
+        default: true
+        type: boolean
+      build_windows_x86_64:
+        description: "Build Windows x86_64 (.zip in Docker)"
+        required: false
+        default: true
+        type: boolean
+      build_macos:
+        description: "Build macOS (.dmg + .tar.gz)"
+        required: false
+        default: true
+        type: boolean
+      macos_arch:
+        description: "macOS target architecture"
+        required: false
+        default: "arm64"
+        type: choice
+        options:
+          - arm64
+          - x86_64
+          - universal
+      draft:
+        description: "Create as draft release"
+        required: false
+        default: false
+        type: boolean
+      prerelease:
+        description: "Mark as prerelease"
+        required: false
+        default: false
+        type: boolean
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    name: Prepare Release
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      release_id: ${{ steps.rel.outputs.release_id }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version and tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#v}"
+          else
+            INPUT_VER="${{ inputs.version }}"
+            if [ -n "${INPUT_VER}" ]; then
+              VERSION="${INPUT_VER#v}"
+            else
+              VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+            fi
+            TAG="v${VERSION}"
+          fi
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "Resolved version=${VERSION}, tag=${TAG}"
+
+      - name: Prepare draft release
+        id: rel
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ./scripts/ci-release.sh prepare \
+            "${{ steps.meta.outputs.tag }}" \
+            "${{ inputs.draft || 'false' }}" \
+            "${{ inputs.prerelease || 'false' }}"
+
+  build-linux-x86_64:
+    name: Build Linux x86_64 (Docker)
+    needs: prepare
+    if: github.event_name == 'push' || inputs.build_linux_x86_64 == true || inputs.build_linux_x86_64 == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Linux x86_64 release in Docker
+        run: |
+          docker build \
+            -f docker/Dockerfile.linux \
+            --build-arg TARGET=x86_64-unknown-linux-gnu \
+            --build-arg VERSION="${{ needs.prepare.outputs.version }}" \
+            --output type=local,dest=dist \
+            .
+          ls -lh dist
+
+      - name: Upload Linux x86_64 assets
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./scripts/ci-release.sh upload "${{ needs.prepare.outputs.release_id }}" dist/*
+
+  build-linux-arm64:
+    name: Build Linux arm64 (Docker)
+    needs: prepare
+    if: github.event_name == 'push' || inputs.build_linux_arm64 == true || inputs.build_linux_arm64 == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Linux arm64 release in Docker
+        run: |
+          docker build \
+            -f docker/Dockerfile.linux \
+            --build-arg TARGET=aarch64-unknown-linux-gnu \
+            --build-arg VERSION="${{ needs.prepare.outputs.version }}" \
+            --output type=local,dest=dist \
+            .
+          ls -lh dist
+
+      - name: Upload Linux arm64 assets
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./scripts/ci-release.sh upload "${{ needs.prepare.outputs.release_id }}" dist/*
+
+  build-windows-x86_64:
+    name: Build Windows x86_64 (Docker)
+    needs: prepare
+    if: github.event_name == 'push' || inputs.build_windows_x86_64 == true || inputs.build_windows_x86_64 == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Windows x86_64 release in Docker
+        run: |
+          docker build \
+            -f docker/Dockerfile.windows \
+            --build-arg VERSION="${{ needs.prepare.outputs.version }}" \
+            --output type=local,dest=dist \
+            .
+          ls -lh dist
+
+      - name: Upload Windows x86_64 assets
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./scripts/ci-release.sh upload "${{ needs.prepare.outputs.release_id }}" dist/*
+
+  build-macos:
+    name: Build macOS
+    needs: prepare
+    if: github.event_name == 'push' || inputs.build_macos == true || inputs.build_macos == 'true'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Package macOS release
+        run: |
+          ARCH="${{ inputs.macos_arch || 'arm64' }}"
+          if [ "${{ github.event_name }}" = "push" ]; then
+            ARCH="universal"
+          fi
+          ./scripts/package-macos.sh \
+            --version "${{ needs.prepare.outputs.version }}" \
+            --arch "${ARCH}" \
+            --out dist
+          ls -lh dist
+
+      - name: Upload macOS assets
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./scripts/ci-release.sh upload "${{ needs.prepare.outputs.release_id }}" dist/*
+
+  finalize:
+    name: Finalize Release
+    needs: [prepare, build-linux-x86_64, build-linux-arm64, build-windows-x86_64, build-macos]
+    if: always() && needs.prepare.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Publish or update release state
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ./scripts/ci-release.sh finalize \
+            "${{ needs.prepare.outputs.release_id }}" \
+            "${{ inputs.draft || 'false' }}" \
+            "${{ inputs.prerelease || 'false' }}"

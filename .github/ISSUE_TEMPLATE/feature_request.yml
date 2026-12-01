@@ -1,0 +1,19 @@
+name: Feature Request
+description: Suggest an improvement or new capability for ViscopuppyViewer
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow or geophysical visualization need does this address?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: How would you expect this feature to behave?
+    validations:
+      required: true

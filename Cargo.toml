@@ -1,0 +1,20 @@
+[package]
+name = "ViscopuppyViewer"
+version = "0.1.0"
+edition = "2021"
+description = "Cross-platform 2D/3D SEG-Y seismic viewer built with Rust and egui"
+license = "MIT"
+readme = "README.md"
+repository = "http://localhost:3000/murellos/ViscopuppyViewer"
+keywords = ["seismic", "segy", "geophysics", "viewer", "egui"]
+categories = ["science", "visualization", "gui"]
+
+[dependencies]
+eframe = "0.29"
+image = { version = "0.25", default-features = false, features = ["png"] }
+rfd = "0.15"
+rustfft = "6.2"
+winit = "0.30"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+muda = "0.15"

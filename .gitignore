@@ -1,0 +1,21 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+*.pdb
+
+# Release packaging outputs
+/dist/
+/release-artifacts/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Local reverse-engineering / screenshot artifacts
+MECHANICS.md
+mechanics.json
+/shots/
