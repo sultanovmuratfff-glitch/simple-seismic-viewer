@@ -1,13 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod config;
 mod cube3d;
 mod dsp;
 mod segy;
 mod seismic2d;
 mod views;
 
+use config::{AppConfig, FolderConfig, SavedWindow, SavedWindowObject, SavedWorkspace};
 use cube3d::{render_cube_3d, Cube3DState};
-use dsp::{apply_bandpass, apply_gaussian_agc, apply_rms_agc, compute_trace_fft, Colormap};
+use dsp::{apply_bandpass, apply_rms_agc, compute_trace_fft, Colormap};
 use eframe::egui::{self, Color32, FontId, Key, Pos2, Rect, RichText, Stroke, Vec2};
 use segy::{SeismicVolume, Slice2D, SliceAxis};
 use seismic2d::{render_seismic_2d, Seismic2DState, Trace1DState};
@@ -21,8 +23,9 @@ struct MacMenuBar {
     open_folder_id: muda::MenuId,
     save_id: muda::MenuId,
     export_id: muda::MenuId,
-    add_2d_id: muda::MenuId,
-    add_3d_id: muda::MenuId,
+    theme_light_id: muda::MenuId,
+    theme_dark_id: muda::MenuId,
+    reset_config_id: muda::MenuId,
     cmap_rwb_id: muda::MenuId,
     cmap_bwr_id: muda::MenuId,
     cmap_gray_id: muda::MenuId,
@@ -35,8 +38,6 @@ struct MacMenuBar {
     op_cube_box_id: muda::MenuId,
     op_cutaway_id: muda::MenuId,
     op_cut_plane_id: muda::MenuId,
-    op_agc_id: muda::MenuId,
-    op_gagc_id: muda::MenuId,
     diff_id: muda::MenuId,
     help_id: muda::MenuId,
 }
@@ -72,10 +73,11 @@ impl MacMenuBar {
         let _ = file_menu.append_items(&[&open_item, &open_folder_item, &save_item, &export_item]);
 
         let view_menu = muda::Submenu::new("View", true);
-        let add_win_sub = muda::Submenu::new("Add Window", true);
-        let add_2d_item = muda::MenuItem::new("Add 2D Window", true, None);
-        let add_3d_item = muda::MenuItem::new("Add 3D Window", true, None);
-        let _ = add_win_sub.append_items(&[&add_2d_item, &add_3d_item]);
+        let theme_sub = muda::Submenu::new("Theme", true);
+        let theme_light_item = muda::MenuItem::new("Light Theme", true, None);
+        let theme_dark_item = muda::MenuItem::new("Dark Theme", true, None);
+        let _ = theme_sub.append_items(&[&theme_light_item, &theme_dark_item]);
+        let reset_config_item = muda::MenuItem::new("Reset Saved Settings...", true, None);
 
         let ops_sub = muda::Submenu::new("Operations", true);
         let cmap_rwb = muda::MenuItem::new("Colormap: Red-White-Blue", true, None);
@@ -90,8 +92,6 @@ impl MacMenuBar {
         let op_cube_box = muda::MenuItem::new("Toggle 3D Cube Box", true, None);
         let op_cutaway = muda::MenuItem::new("Toggle 3D Cutaway", true, None);
         let op_cut_plane = muda::MenuItem::new("Toggle 3D Cut Plane", true, None);
-        let op_agc = muda::MenuItem::new("Toggle AGC (A)", true, None);
-        let op_gagc = muda::MenuItem::new("Toggle Gaussian AGC", true, None);
         let _ = ops_sub.append_items(&[
             &cmap_rwb,
             &cmap_bwr,
@@ -104,14 +104,11 @@ impl MacMenuBar {
             &op_timelines,
             &op_polarity,
             &muda::PredefinedMenuItem::separator(),
-            &op_agc,
-            &op_gagc,
-            &muda::PredefinedMenuItem::separator(),
             &op_cube_box,
             &op_cutaway,
             &op_cut_plane,
         ]);
-        let _ = view_menu.append_items(&[&add_win_sub, &ops_sub]);
+        let _ = view_menu.append_items(&[&theme_sub, &ops_sub, &muda::PredefinedMenuItem::separator(), &reset_config_item]);
 
         let tools_menu = muda::Submenu::new("Tools", true);
         let diff_item = muda::MenuItem::new("Difference / Norm...", true, None);
@@ -130,8 +127,9 @@ impl MacMenuBar {
             open_folder_id: open_folder_item.id().clone(),
             save_id: save_item.id().clone(),
             export_id: export_item.id().clone(),
-            add_2d_id: add_2d_item.id().clone(),
-            add_3d_id: add_3d_item.id().clone(),
+            theme_light_id: theme_light_item.id().clone(),
+            theme_dark_id: theme_dark_item.id().clone(),
+            reset_config_id: reset_config_item.id().clone(),
             cmap_rwb_id: cmap_rwb.id().clone(),
             cmap_bwr_id: cmap_bwr.id().clone(),
             cmap_gray_id: cmap_gray.id().clone(),
@@ -144,19 +142,134 @@ impl MacMenuBar {
             op_cube_box_id: op_cube_box.id().clone(),
             op_cutaway_id: op_cutaway.id().clone(),
             op_cut_plane_id: op_cut_plane.id().clone(),
-            op_agc_id: op_agc.id().clone(),
-            op_gagc_id: op_gagc.id().clone(),
             diff_id: diff_item.id().clone(),
             help_id: help_item.id().clone(),
         }
     }
 }
 
+const WORKSPACE_DOT_COLORS: [Color32; 15] = [
+    Color32::from_rgb(33, 150, 243),  // 1: Blue
+    Color32::from_rgb(76, 175, 80),   // 2: Green
+    Color32::from_rgb(255, 152, 0),   // 3: Orange
+    Color32::from_rgb(156, 39, 176),  // 4: Purple
+    Color32::from_rgb(244, 67, 54),   // 5: Red
+    Color32::from_rgb(0, 188, 212),   // 6: Cyan
+    Color32::from_rgb(233, 30, 99),   // 7: Pink
+    Color32::from_rgb(121, 85, 72),   // 8: Brown
+    Color32::from_rgb(63, 81, 181),   // 9: Indigo
+    Color32::from_rgb(0, 150, 136),   // 10: Teal
+    Color32::from_rgb(205, 220, 57),  // 11: Lime
+    Color32::from_rgb(255, 87, 34),   // 12: Deep Orange
+    Color32::from_rgb(103, 58, 183),  // 13: Deep Purple
+    Color32::from_rgb(3, 169, 244),   // 14: Light Blue
+    Color32::from_rgb(96, 125, 139),  // 15: Blue Grey
+];
+
+#[derive(Clone, Copy)]
+struct ThemePalette {
+    rail_bg: Color32,
+    sidebar_bg: Color32,
+    workspace_bg: Color32,
+    win_hdr_bg: Color32,
+    subpanel_bg: Color32,
+    canvas_bg: Color32,
+    border: Color32,
+    text_primary: Color32,
+    text_muted: Color32,
+    btn_bg: Color32,
+    active_bg: Color32,
+    active_fg: Color32,
+}
+
+impl ThemePalette {
+    fn from_dark(dark: bool) -> Self {
+        if dark {
+            Self {
+                rail_bg: Color32::from_rgb(30, 33, 39),
+                sidebar_bg: Color32::from_rgb(35, 38, 45),
+                workspace_bg: Color32::from_rgb(24, 26, 31),
+                win_hdr_bg: Color32::from_rgb(40, 44, 52),
+                subpanel_bg: Color32::from_rgb(34, 37, 44),
+                canvas_bg: Color32::from_rgb(28, 31, 37),
+                border: Color32::from_rgb(60, 66, 78),
+                text_primary: Color32::from_rgb(228, 232, 240),
+                text_muted: Color32::from_rgb(150, 158, 172),
+                btn_bg: Color32::from_rgb(52, 57, 67),
+                active_bg: Color32::from_rgb(36, 72, 118),
+                active_fg: Color32::from_rgb(130, 190, 255),
+            }
+        } else {
+            Self {
+                rail_bg: Color32::WHITE,
+                sidebar_bg: Color32::from_rgb(250, 251, 253),
+                workspace_bg: Color32::from_rgb(240, 242, 246),
+                win_hdr_bg: Color32::from_rgb(245, 246, 249),
+                subpanel_bg: Color32::from_rgb(244, 246, 249),
+                canvas_bg: Color32::WHITE,
+                border: Color32::from_rgb(218, 222, 230),
+                text_primary: Color32::from_rgb(55, 62, 74),
+                text_muted: Color32::from_rgb(125, 134, 148),
+                btn_bg: Color32::from_rgb(232, 236, 242),
+                active_bg: Color32::from_rgb(224, 234, 248),
+                active_fg: Color32::from_rgb(0, 76, 151),
+            }
+        }
+    }
+}
+
+fn paint_refresh_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let c = rect.center();
+    let r = rect.width().min(rect.height()) * 0.34;
+    let stroke = Stroke::new(1.5_f32, color);
+    let steps = 16;
+    let mut pts = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let a = -0.35 + (i as f32 / steps as f32) * std::f32::consts::PI * 1.55;
+        pts.push(Pos2::new(c.x + r * a.cos(), c.y + r * a.sin()));
+    }
+    painter.add(egui::Shape::line(pts, stroke));
+    let tip = Pos2::new(c.x + r * (-0.35_f32).cos(), c.y + r * (-0.35_f32).sin());
+    painter.line_segment([tip, tip + Vec2::new(-3.8, -1.2)], stroke);
+    painter.line_segment([tip, tip + Vec2::new(-0.5, 3.8)], stroke);
+}
+
+fn paint_table_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let r = rect.shrink2(Vec2::splat(rect.width().min(rect.height()) * 0.2));
+    let stroke = Stroke::new(1.3_f32, color);
+    painter.rect_stroke(r, 1.5, stroke);
+    let y1 = r.top() + r.height() * 0.33;
+    let y2 = r.top() + r.height() * 0.66;
+    let x1 = r.left() + r.width() * 0.38;
+    let x2 = r.left() + r.width() * 0.70;
+    painter.line_segment([Pos2::new(r.left(), y1), Pos2::new(r.right(), y1)], stroke);
+    painter.line_segment([Pos2::new(r.left(), y2), Pos2::new(r.right(), y2)], stroke);
+    painter.line_segment([Pos2::new(x1, y1), Pos2::new(x1, r.bottom())], stroke);
+    painter.line_segment([Pos2::new(x2, y1), Pos2::new(x2, r.bottom())], stroke);
+}
+
+fn paint_objects_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let r = rect.shrink2(Vec2::splat(rect.width().min(rect.height()) * 0.22));
+    let stroke = Stroke::new(1.4_f32, color);
+    for row in 0..3 {
+        let y = r.top() + (row as f32 + 0.5) * (r.height() / 3.0);
+        painter.circle_filled(Pos2::new(r.left() + 1.5, y), 1.3, color);
+        painter.line_segment([Pos2::new(r.left() + 4.5, y), Pos2::new(r.right(), y)], stroke);
+    }
+}
+
+fn paint_link_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let c = rect.center();
+    let stroke = Stroke::new(1.5_f32, color);
+    let left_box = Rect::from_center_size(c + Vec2::new(-3.2, 1.2), Vec2::new(6.8, 4.4));
+    let right_box = Rect::from_center_size(c + Vec2::new(3.2, -1.2), Vec2::new(6.8, 4.4));
+    painter.rect_stroke(left_box, 2.0, stroke);
+    painter.rect_stroke(right_box, 2.0, stroke);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum WorkspaceMode {
-    Mode2D,
-    Mode3D,
-    Mode2D3D,
+    Workspace(usize),
     Headers,
 }
 
@@ -181,12 +294,6 @@ impl DiffMetric {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum WindowKind {
-    View2D,
-    View3D,
-}
-
 #[derive(Clone)]
 struct WindowObject {
     vol_idx: usize,
@@ -195,11 +302,13 @@ struct WindowObject {
     custom_clip: bool,
     clip_min: f32,
     clip_max: f32,
+    agc_enabled: bool,
+    agc_win_ms: f32,
 }
 
 struct ViewportWindow {
     id: usize,
-    kind: WindowKind,
+    render_3d: bool,
     items: Vec<WindowObject>,
     show_subpanel: bool,
     subpanel_w: f32,
@@ -209,15 +318,16 @@ struct ViewportWindow {
     xline_idx: usize,
     time_idx: usize,
     slice_step: usize,
+    cmap: Colormap,
     state_2d: Seismic2DState,
     state_3d: Cube3DState,
 }
 
 impl ViewportWindow {
-    fn new(id: usize, kind: WindowKind) -> Self {
+    fn new(id: usize) -> Self {
         Self {
             id,
-            kind,
+            render_3d: false,
             items: Vec::new(),
             show_subpanel: true,
             subpanel_w: 145.0,
@@ -227,6 +337,7 @@ impl ViewportWindow {
             xline_idx: 0,
             time_idx: 0,
             slice_step: 5,
+            cmap: Colormap::RedWhiteBlue,
             state_2d: Seismic2DState::default(),
             state_3d: Cube3DState::default(),
         }
@@ -249,8 +360,52 @@ impl ViewportWindow {
                 custom_clip: false,
                 clip_min: -1.0,
                 clip_max: 1.0,
+                agc_enabled: false,
+                agc_win_ms: 200.0,
             });
             self.state_2d.invalidate_texture();
+        }
+    }
+}
+
+struct WorkspaceTab {
+    rows: usize,
+    cols: usize,
+    col_weights: Vec<f32>,
+    row_weights: Vec<f32>,
+    windows: Vec<ViewportWindow>,
+}
+
+impl WorkspaceTab {
+    fn new(next_win_id: &mut usize) -> Self {
+        let id = *next_win_id;
+        *next_win_id += 1;
+        Self {
+            rows: 1,
+            cols: 1,
+            col_weights: vec![1.0],
+            row_weights: vec![1.0],
+            windows: vec![ViewportWindow::new(id)],
+        }
+    }
+
+    fn ensure_grid(&mut self, next_win_id: &mut usize) {
+        self.rows = self.rows.clamp(1, 20);
+        self.cols = self.cols.clamp(1, 20);
+        if self.col_weights.len() != self.cols {
+            self.col_weights.resize(self.cols, 1.0);
+        }
+        if self.row_weights.len() != self.rows {
+            self.row_weights.resize(self.rows, 1.0);
+        }
+        let needed = self.rows * self.cols;
+        while self.windows.len() < needed {
+            let id = *next_win_id;
+            *next_win_id += 1;
+            self.windows.push(ViewportWindow::new(id));
+        }
+        if self.windows.len() > needed {
+            self.windows.truncate(needed);
         }
     }
 }
@@ -260,24 +415,24 @@ struct GViewerApp {
     proc_volumes: Vec<SeismicVolume>,
     selected_proj_vol: Option<usize>,
     mode: WorkspaceMode,
+    active_workspace: usize,
+    workspaces: Vec<WorkspaceTab>,
+    theme_dark: bool,
+    app_config: AppConfig,
+    last_config_save: std::time::Instant,
     show_sidebar: bool,
+    sidebar_width: f32,
     search_query: String,
 
     cmap: Colormap,
     clip_pct: f32,
 
-    agc_enabled: bool,
-    gagc_mode: bool,
-    agc_win_ms: f32,
     bp_enabled: bool,
     bp_freqs: [f32; 4],
     resample_dt: f32,
 
-    windows: Vec<ViewportWindow>,
     active_win_id: usize,
     next_win_id: usize,
-    split_ratio: f32,
-    split_same_ratio: f32,
     watched_folder: Option<PathBuf>,
     last_folder_scan: std::time::Instant,
 
@@ -302,41 +457,57 @@ struct GViewerApp {
 }
 
 impl GViewerApp {
-    fn new(cc: &eframe::CreationContext<'_>, screenshot_path: Option<PathBuf>) -> Self {
-        let mut visuals = egui::Visuals::light();
-        visuals.window_fill = Color32::from_rgb(247, 248, 250);
-        visuals.panel_fill = Color32::from_rgb(247, 248, 250);
-        visuals.extreme_bg_color = Color32::WHITE;
-        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(218, 222, 230));
-        cc.egui_ctx.set_visuals(visuals);
+    fn apply_theme(ctx: &egui::Context, dark: bool) {
+        let mut visuals = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+        let pal = ThemePalette::from_dark(dark);
+        visuals.window_fill = pal.sidebar_bg;
+        visuals.panel_fill = pal.workspace_bg;
+        visuals.extreme_bg_color = pal.canvas_bg;
+        visuals.widgets.noninteractive.bg_fill = pal.win_hdr_bg;
+        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, pal.border);
+        ctx.set_visuals(visuals);
+    }
 
-        Self {
+    fn new(cc: &eframe::CreationContext<'_>, screenshot_path: Option<PathBuf>) -> Self {
+        let app_config = AppConfig::load();
+        Self::apply_theme(&cc.egui_ctx, app_config.theme_dark);
+
+        let mut next_win_id = 1usize;
+        let workspaces: Vec<WorkspaceTab> = (0..15).map(|_| WorkspaceTab::new(&mut next_win_id)).collect();
+        let restore_dir = if screenshot_path.is_none() {
+            app_config
+                .last_folder
+                .as_ref()
+                .map(PathBuf::from)
+                .filter(|p| p.is_dir())
+        } else {
+            None
+        };
+
+        let mut app = Self {
             raw_volumes: Vec::new(),
             proc_volumes: Vec::new(),
             selected_proj_vol: None,
-            mode: WorkspaceMode::Mode2D3D,
-            show_sidebar: true,
+            mode: WorkspaceMode::Workspace(0),
+            active_workspace: 0,
+            workspaces,
+            theme_dark: app_config.theme_dark,
+            show_sidebar: app_config.show_sidebar,
+            sidebar_width: app_config.sidebar_width,
+            app_config,
+            last_config_save: std::time::Instant::now(),
             search_query: String::new(),
 
             cmap: Colormap::RedWhiteBlue,
             clip_pct: 1.0,
 
-            agc_enabled: false,
-            gagc_mode: true,
-            agc_win_ms: 200.0,
             bp_enabled: false,
             bp_freqs: [8.0, 15.0, 60.0, 80.0],
             resample_dt: 2.0,
 
-            windows: vec![
-                ViewportWindow::new(1, WindowKind::View2D),
-                ViewportWindow::new(2, WindowKind::View3D),
-            ],
             active_win_id: 1,
-            next_win_id: 3,
-            split_ratio: 0.5,
-            split_same_ratio: 0.5,
-            watched_folder: None,
+            next_win_id,
+            watched_folder: restore_dir.clone(),
             last_folder_scan: std::time::Instant::now(),
 
             show_diff_window: false,
@@ -357,7 +528,168 @@ impl GViewerApp {
 
             #[cfg(target_os = "macos")]
             mac_menu: MacMenuBar::new(),
+        };
+
+        if let Some(dir) = restore_dir {
+            app.refresh_watched_folder();
+            app.restore_folder_config(&dir);
         }
+        app
+    }
+
+    fn active_windows(&self) -> &[ViewportWindow] {
+        &self.workspaces[self.active_workspace].windows
+    }
+
+    fn active_windows_mut(&mut self) -> &mut Vec<ViewportWindow> {
+        &mut self.workspaces[self.active_workspace].windows
+    }
+
+    fn save_current_folder_config(&mut self) {
+        self.app_config.theme_dark = self.theme_dark;
+        self.app_config.show_sidebar = self.show_sidebar;
+        self.app_config.sidebar_width = self.sidebar_width;
+        self.app_config.last_folder = self
+            .watched_folder
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned());
+        if let Some(dir) = &self.watched_folder {
+            let fkey = AppConfig::folder_key(dir);
+            let mut saved_ws = Vec::with_capacity(self.workspaces.len());
+            for ws in &self.workspaces {
+                let mut saved_wins = Vec::with_capacity(ws.windows.len());
+                for win in &ws.windows {
+                    let items = win
+                        .items
+                        .iter()
+                        .filter_map(|it| {
+                            self.proc_volumes.get(it.vol_idx).map(|v| SavedWindowObject {
+                                file_name: v.name.clone(),
+                                visible: it.visible,
+                                gain: it.gain,
+                                custom_clip: it.custom_clip,
+                                clip_min: it.clip_min,
+                                clip_max: it.clip_max,
+                                agc_enabled: it.agc_enabled,
+                                agc_win_ms: it.agc_win_ms,
+                            })
+                        })
+                        .collect();
+                    saved_wins.push(SavedWindow {
+                        render_3d: win.render_3d,
+                        show_subpanel: win.show_subpanel,
+                        subpanel_w: win.subpanel_w,
+                        linked: win.linked,
+                        slice_axis: win.slice_axis,
+                        inline_idx: win.inline_idx,
+                        xline_idx: win.xline_idx,
+                        time_idx: win.time_idx,
+                        slice_step: win.slice_step,
+                        zoom_x: win.state_2d.zoom_x,
+                        zoom_y: win.state_2d.zoom_y,
+                        cmap: win.cmap,
+                        show_wiggle: win.state_2d.show_wiggle,
+                        show_color: win.state_2d.show_color,
+                        show_timelines: win.state_2d.show_timelines,
+                        show_header_plot: win.state_2d.show_header_plot,
+                        reversed_polarity: win.state_2d.reversed_polarity,
+                        state_3d: win.state_3d.clone(),
+                        items,
+                    });
+                }
+                saved_ws.push(SavedWorkspace {
+                    rows: ws.rows,
+                    cols: ws.cols,
+                    col_weights: ws.col_weights.clone(),
+                    row_weights: ws.row_weights.clone(),
+                    windows: saved_wins,
+                });
+            }
+            self.app_config.folders.insert(
+                fkey,
+                FolderConfig {
+                    active_workspace: self.active_workspace,
+                    workspaces: saved_ws,
+                },
+            );
+        }
+        self.app_config.save();
+        self.last_config_save = std::time::Instant::now();
+    }
+
+    fn restore_folder_config(&mut self, dir: &std::path::Path) {
+        let fkey = AppConfig::folder_key(dir);
+        let Some(fcfg) = self.app_config.folders.get(&fkey).cloned() else {
+            return;
+        };
+        for (wi, sws) in fcfg.workspaces.iter().enumerate().take(15) {
+            let ws = &mut self.workspaces[wi];
+            ws.rows = sws.rows.clamp(1, 20);
+            ws.cols = sws.cols.clamp(1, 20);
+            ws.col_weights = sws.col_weights.clone();
+            ws.row_weights = sws.row_weights.clone();
+            ws.ensure_grid(&mut self.next_win_id);
+            for (wini, swin) in sws.windows.iter().enumerate() {
+                if wini >= ws.windows.len() {
+                    break;
+                }
+                let win = &mut ws.windows[wini];
+                win.render_3d = swin.render_3d;
+                win.show_subpanel = swin.show_subpanel;
+                win.subpanel_w = swin.subpanel_w;
+                win.linked = swin.linked;
+                win.slice_axis = swin.slice_axis;
+                win.inline_idx = swin.inline_idx;
+                win.xline_idx = swin.xline_idx;
+                win.time_idx = swin.time_idx;
+                win.slice_step = swin.slice_step;
+                win.state_2d.zoom_x = swin.zoom_x;
+                win.state_2d.zoom_y = swin.zoom_y;
+                win.cmap = swin.cmap;
+                win.state_2d.show_wiggle = swin.show_wiggle;
+                win.state_2d.show_color = swin.show_color;
+                win.state_2d.show_timelines = swin.show_timelines;
+                win.state_2d.show_header_plot = swin.show_header_plot;
+                win.state_2d.reversed_polarity = swin.reversed_polarity;
+                win.state_3d = swin.state_3d.clone();
+                win.items.clear();
+                for sobj in &swin.items {
+                    if let Some(vidx) = self.proc_volumes.iter().position(|v| v.name == sobj.file_name) {
+                        win.items.push(WindowObject {
+                            vol_idx: vidx,
+                            visible: sobj.visible,
+                            gain: sobj.gain,
+                            custom_clip: sobj.custom_clip,
+                            clip_min: sobj.clip_min,
+                            clip_max: sobj.clip_max,
+                            agc_enabled: sobj.agc_enabled,
+                            agc_win_ms: sobj.agc_win_ms,
+                        });
+                    }
+                }
+                win.state_2d.invalidate_texture();
+            }
+        }
+        self.active_workspace = fcfg.active_workspace.min(14);
+        self.mode = WorkspaceMode::Workspace(self.active_workspace);
+        if let Some(first) = self.active_windows().first() {
+            self.active_win_id = first.id;
+        }
+    }
+
+    fn reset_all_settings(&mut self, ctx: &egui::Context) {
+        self.theme_dark = false;
+        self.show_sidebar = true;
+        self.sidebar_width = 220.0;
+        self.active_workspace = 0;
+        self.mode = WorkspaceMode::Workspace(0);
+        self.next_win_id = 1;
+        self.workspaces = (0..15).map(|_| WorkspaceTab::new(&mut self.next_win_id)).collect();
+        self.active_win_id = 1;
+        self.app_config = AppConfig::default();
+        self.app_config.save();
+        Self::apply_theme(ctx, false);
+        self.status_msg = "Reset all workspace & theme settings to defaults.".to_string();
     }
 
     fn load_segy_path(&mut self, path: &std::path::Path, target_win_id: Option<usize>) {
@@ -378,7 +710,7 @@ impl GViewerApp {
                     self.selected_proj_vol = Some(new_idx);
                 }
                 if let Some(wid) = target_win_id {
-                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == wid) {
+                    if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
                         w.add_volume(new_idx);
                         w.inline_idx = mid_il;
                         w.xline_idx = mid_xl;
@@ -406,8 +738,10 @@ impl GViewerApp {
 
     fn open_folder_dialog(&mut self) {
         if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-            self.watched_folder = Some(dir);
+            self.save_current_folder_config();
+            self.watched_folder = Some(dir.clone());
             self.refresh_watched_folder();
+            self.restore_folder_config(&dir);
         }
     }
 
@@ -453,17 +787,19 @@ impl GViewerApp {
         let max_i = self.proc_volumes.len().saturating_sub(1);
         self.diff_a = self.diff_a.min(max_i);
         self.diff_b = self.diff_b.min(max_i);
-        for w in &mut self.windows {
-            w.items.retain(|it| it.vol_idx != idx);
-            for it in &mut w.items {
-                if it.vol_idx > idx {
-                    it.vol_idx -= 1;
+        for ws in &mut self.workspaces {
+            for w in &mut ws.windows {
+                w.items.retain(|it| it.vol_idx != idx);
+                for it in &mut w.items {
+                    if it.vol_idx > idx {
+                        it.vol_idx -= 1;
+                    }
                 }
+                if w.items.is_empty() {
+                    w.state_2d.selected_col = None;
+                }
+                w.state_2d.invalidate_texture();
             }
-            if w.items.is_empty() {
-                w.state_2d.selected_col = None;
-            }
-            w.state_2d.invalidate_texture();
         }
     }
 
@@ -536,7 +872,8 @@ impl GViewerApp {
         self.raw_volumes.push(out.clone());
         self.proc_volumes.push(out);
         let new_idx = self.proc_volumes.len() - 1;
-        if let Some(w) = self.windows.iter_mut().find(|w| w.id == self.active_win_id) {
+        let wid = self.active_win_id;
+        if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
             w.add_volume(new_idx);
         }
         self.status_msg = format!("Created temporary diff object: {}", self.proc_volumes[new_idx].name);
@@ -546,32 +883,24 @@ impl GViewerApp {
         for idx in 0..self.raw_volumes.len() {
             let raw = &self.raw_volumes[idx];
             let mut proc = raw.clone();
-            if self.bp_enabled || self.agc_enabled {
-                let hw = ((self.agc_win_ms / 2.0) / proc.dt_ms.max(0.1)).round().max(2.0) as usize;
+            if self.bp_enabled {
                 let dt = proc.dt_ms;
                 for tr in proc.samples.chunks_exact_mut(proc.nz) {
-                    if self.bp_enabled {
-                        apply_bandpass(tr, dt, self.bp_freqs[0], self.bp_freqs[1], self.bp_freqs[2], self.bp_freqs[3]);
-                    }
-                    if self.agc_enabled {
-                        if self.gagc_mode {
-                            apply_gaussian_agc(tr, hw);
-                        } else {
-                            apply_rms_agc(tr, hw);
-                        }
-                    }
+                    apply_bandpass(tr, dt, self.bp_freqs[0], self.bp_freqs[1], self.bp_freqs[2], self.bp_freqs[3]);
                 }
                 proc.recompute_stats();
             }
             self.proc_volumes[idx] = proc;
         }
-        for w in &mut self.windows {
-            w.state_2d.invalidate_texture();
+        for ws in &mut self.workspaces {
+            for w in &mut ws.windows {
+                w.state_2d.invalidate_texture();
+            }
         }
     }
 
     fn active_vol_ref(&self) -> Option<&SeismicVolume> {
-        if let Some(w) = self.windows.iter().find(|w| w.id == self.active_win_id) {
+        if let Some(w) = self.active_windows().iter().find(|w| w.id == self.active_win_id) {
             if let Some(vi) = w.first_visible_vol() {
                 return self.proc_volumes.get(vi);
             }
@@ -580,15 +909,17 @@ impl GViewerApp {
     }
 
     fn step_slice(&mut self, dir: isize) {
-        let Some(aw_pos) = self.windows.iter().position(|w| w.id == self.active_win_id) else {
+        let Some(aw_pos) = self.active_windows().iter().position(|w| w.id == self.active_win_id) else {
             return;
         };
-        let vol_idx = self.windows[aw_pos].first_visible_vol().unwrap_or(0);
+        let vol_idx = self.active_windows()[aw_pos].first_visible_vol().unwrap_or(0);
         let Some(vol) = self.proc_volumes.get(vol_idx) else { return };
         let nx = vol.nx;
         let ny = vol.ny;
         let nz = vol.nz;
-        let w = &mut self.windows[aw_pos];
+        let active_wid = self.active_win_id;
+        let wins = self.active_windows_mut();
+        let w = &mut wins[aw_pos];
         let step = (w.slice_step.max(1) as isize) * dir;
         match w.slice_axis {
             SliceAxis::Inline => {
@@ -614,8 +945,8 @@ impl GViewerApp {
             let xl = w.xline_idx;
             let tm = w.time_idx;
             let co = w.state_3d.cut_offset;
-            for ow in &mut self.windows {
-                if ow.linked && ow.id != self.active_win_id {
+            for ow in wins {
+                if ow.linked && ow.id != active_wid {
                     ow.slice_axis = ax;
                     ow.inline_idx = il;
                     ow.xline_idx = xl;
@@ -632,6 +963,8 @@ impl GViewerApp {
             return;
         }
         let mut need_reproc = false;
+        let active_wid = self.active_win_id;
+        let wins = &mut self.workspaces[self.active_workspace].windows;
         ctx.input(|i| {
             let cmd = i.modifiers.command;
             let shift = i.modifiers.shift;
@@ -639,62 +972,75 @@ impl GViewerApp {
             if (cmd && i.key_pressed(Key::Backslash)) || (shift && i.key_pressed(Key::F11)) {
                 self.show_sidebar = !self.show_sidebar;
             }
-            if cmd && i.key_pressed(Key::Num1) { self.mode = WorkspaceMode::Mode2D; }
-            if cmd && i.key_pressed(Key::Num2) { self.mode = WorkspaceMode::Mode3D; }
-            if cmd && i.key_pressed(Key::Num3) { self.mode = WorkspaceMode::Mode2D3D; }
+            if cmd && i.key_pressed(Key::Num1) {
+                self.active_workspace = 0;
+                self.mode = WorkspaceMode::Workspace(0);
+            }
+            if cmd && i.key_pressed(Key::Num2) {
+                self.active_workspace = 1;
+                self.mode = WorkspaceMode::Workspace(1);
+            }
+            if cmd && i.key_pressed(Key::Num3) {
+                self.active_workspace = 2;
+                self.mode = WorkspaceMode::Workspace(2);
+            }
             if cmd && i.key_pressed(Key::Num4) { self.mode = WorkspaceMode::Headers; }
 
             if !cmd {
                 if i.key_pressed(Key::Num1) {
-                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == self.active_win_id) {
+                    if let Some(w) = wins.iter_mut().find(|w| w.id == active_wid) {
                         w.slice_axis = SliceAxis::Inline;
                         w.state_2d.invalidate_texture();
                     }
                 }
                 if i.key_pressed(Key::Num2) {
-                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == self.active_win_id) {
+                    if let Some(w) = wins.iter_mut().find(|w| w.id == active_wid) {
                         w.slice_axis = SliceAxis::Crossline;
                         w.state_2d.invalidate_texture();
                     }
                 }
                 if i.key_pressed(Key::Num3) {
-                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == self.active_win_id) {
+                    if let Some(w) = wins.iter_mut().find(|w| w.id == active_wid) {
                         w.slice_axis = SliceAxis::TimeSlice;
                         w.state_2d.invalidate_texture();
                     }
                 }
                 if i.key_pressed(Key::Num4) {
-                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == self.active_win_id) {
+                    if let Some(w) = wins.iter_mut().find(|w| w.id == active_wid) {
                         w.slice_axis = SliceAxis::ArbitraryCut;
                         w.state_3d.show_cut = true;
                         w.state_2d.invalidate_texture();
                     }
                 }
                 if i.key_pressed(Key::W) {
-                    for w in &mut self.windows {
+                    for w in wins.iter_mut() {
                         w.state_2d.show_wiggle = !w.state_2d.show_wiggle;
                     }
                 }
                 if i.key_pressed(Key::R) {
-                    for w in &mut self.windows {
+                    for w in wins.iter_mut() {
                         w.state_2d.ruler_active = !w.state_2d.ruler_active;
                     }
                 }
                 if i.key_pressed(Key::A) {
-                    self.agc_enabled = !self.agc_enabled;
-                    need_reproc = true;
+                    if let Some(w) = wins.iter_mut().find(|w| w.id == active_wid) {
+                        if let Some(item) = w.items.iter_mut().find(|it| it.visible) {
+                            item.agc_enabled = !item.agc_enabled;
+                            w.state_2d.invalidate_texture();
+                        }
+                    }
                 }
                 if i.key_pressed(Key::B) {
                     self.bp_enabled = !self.bp_enabled;
                     need_reproc = true;
                 }
                 if i.key_pressed(Key::Escape) {
-                    for w in &mut self.windows {
+                    for w in wins.iter_mut() {
                         w.state_2d.selected_col = None;
                     }
                 }
                 if i.key_pressed(Key::Space) {
-                    for w in &mut self.windows {
+                    for w in wins.iter_mut() {
                         w.state_3d.reset_camera();
                         w.state_2d.reset_view();
                     }
@@ -755,7 +1101,6 @@ impl GViewerApp {
                     ui.separator();
                     ui.checkbox(&mut t1d.agc, "AGC");
                     if t1d.agc {
-                        ui.checkbox(&mut t1d.gagc, "Gauss");
                         ui.add(egui::DragValue::new(&mut t1d.agc_win_ms).speed(5.0).range(20.0..=800.0).suffix(" ms"));
                     }
                     ui.separator();
@@ -773,11 +1118,7 @@ impl GViewerApp {
                 }
                 if t1d.agc {
                     let hw = ((t1d.agc_win_ms / 2.0) / dt_ms).round().max(2.0) as usize;
-                    if t1d.gagc {
-                        apply_gaussian_agc(&mut trace, hw);
-                    } else {
-                        apply_rms_agc(&mut trace, hw);
-                    }
+                    apply_rms_agc(&mut trace, hw);
                 }
 
                 let max_abs = trace.iter().fold(0.0f32, |m, &v| m.max(v.abs())).max(1e-6);
@@ -1125,8 +1466,9 @@ impl GViewerApp {
         win: &mut ViewportWindow,
         proc_volumes: &[SeismicVolume],
         active_win_id: &mut usize,
-        cmap: Colormap,
+        _cmap: Colormap,
         clip_pct: f32,
+        pal: ThemePalette,
         can_close: bool,
         close_requested: &mut bool,
         trace_windows: &mut Vec<(usize, String, Slice2D)>,
@@ -1168,20 +1510,19 @@ impl GViewerApp {
         let body_r = Rect::from_min_max(Pos2::new(win_rect.left(), win_rect.top() + hdr_h), win_rect.max);
 
         let is_active = *active_win_id == win.id;
-        ui.painter().rect_filled(hdr_r, 0.0, Color32::from_rgb(245, 246, 249));
+        ui.painter().rect_filled(hdr_r, 0.0, pal.win_hdr_bg);
         if is_active {
             ui.painter().line_segment(
                 [Pos2::new(hdr_r.left(), hdr_r.bottom()), Pos2::new(hdr_r.right(), hdr_r.bottom())],
-                Stroke::new(2.0_f32, Color32::from_rgb(0, 76, 151)),
+                Stroke::new(2.0_f32, Color32::from_rgb(0, 102, 204)),
             );
         } else {
             ui.painter().line_segment(
                 [Pos2::new(hdr_r.left(), hdr_r.bottom()), Pos2::new(hdr_r.right(), hdr_r.bottom())],
-                Stroke::new(1.0_f32, Color32::from_rgb(218, 222, 230)),
+                Stroke::new(1.0_f32, pal.border),
             );
         }
 
-        let kind_lbl = if win.kind == WindowKind::View2D { "2D" } else { "3D" };
         let active_name = win
             .first_visible_vol()
             .and_then(|vi| proc_volumes.get(vi))
@@ -1191,15 +1532,15 @@ impl GViewerApp {
         ui.painter().text(
             hdr_r.left_center() + Vec2::new(8.0, 0.0),
             egui::Align2::LEFT_CENTER,
-            format!("№{} ({kind_lbl}) — {active_name}", win.id),
+            format!("№{} — {active_name}", win.id),
             FontId::proportional(11.5),
-            Color32::from_rgb(55, 62, 74),
+            pal.text_primary,
         );
 
-        let obj_btn_x = hdr_r.right() - if can_close { 108.0 } else { 84.0 };
+        let obj_btn_x = hdr_r.right() - if can_close { 52.0 } else { 30.0 };
         let mut slice_changed = false;
         let mut stretch_changed = false;
-        let ctrl_left = (hdr_r.left() + 180.0).min(obj_btn_x - 60.0);
+        let ctrl_left = (hdr_r.left() + 140.0).min(obj_btn_x - 60.0);
         if obj_btn_x - ctrl_left > 80.0 {
             let ctrl_rect = Rect::from_min_max(
                 Pos2::new(ctrl_left, hdr_r.top() + 2.0),
@@ -1208,16 +1549,19 @@ impl GViewerApp {
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(ctrl_rect), |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    // Link button
-                    let link_btn = egui::Button::new(
-                        RichText::new(if win.linked { "Link *" } else { "Link" })
-                            .size(10.5)
-                            .color(if win.linked { Color32::WHITE } else { Color32::from_rgb(65, 72, 85) }),
-                    )
-                    .fill(if win.linked { Color32::from_rgb(0, 100, 190) } else { Color32::from_rgb(232, 236, 242) })
-                    .small();
-                    if ui
-                        .add(link_btn)
+                    // Link icon button
+                    let (link_r, link_resp) = ui.allocate_exact_size(Vec2::new(24.0, 20.0), egui::Sense::click());
+                    let link_bg = if win.linked {
+                        Color32::from_rgb(0, 100, 190)
+                    } else if link_resp.hovered() {
+                        pal.active_bg
+                    } else {
+                        pal.btn_bg
+                    };
+                    let link_fg = if win.linked { Color32::WHITE } else { pal.text_primary };
+                    ui.painter().rect_filled(link_r, 3.0, link_bg);
+                    paint_link_icon(ui.painter(), link_r, link_fg);
+                    if link_resp
                         .on_hover_text("Link this window's slice & zoom with other linked windows")
                         .clicked()
                     {
@@ -1227,7 +1571,21 @@ impl GViewerApp {
                         }
                     }
 
-                    if win.kind == WindowKind::View2D && ctrl_rect.width() > 360.0 {
+                    // 2D / 3D toggle button inside unified window
+                    let mode_lbl = if win.render_3d { "3D" } else { "2D" };
+                    let mode_btn = egui::Button::new(
+                        RichText::new(mode_lbl)
+                            .strong()
+                            .size(10.0)
+                            .color(if win.render_3d { Color32::WHITE } else { pal.text_primary }),
+                    )
+                    .fill(if win.render_3d { Color32::from_rgb(0, 100, 190) } else { pal.btn_bg })
+                    .small();
+                    if ui.add(mode_btn).on_hover_text("Toggle 2D / 3D rendering in this window").clicked() {
+                        win.render_3d = !win.render_3d;
+                    }
+
+                    if !win.render_3d && ctrl_rect.width() > 380.0 {
                         if ui.small_button("1:1").on_hover_text("Reset 2D stretch & pan").clicked() {
                             win.state_2d.zoom_x = 1.0;
                             win.state_2d.zoom_y = 1.0;
@@ -1311,11 +1669,19 @@ impl GViewerApp {
             *link_slice_src = Some((win.slice_axis, win.inline_idx, win.xline_idx, win.time_idx, win.slice_step, win.state_3d.clone()));
         }
 
-        let sub_btn_r = Rect::from_min_size(Pos2::new(obj_btn_x, hdr_r.top() + 3.0), Vec2::new(78.0, 20.0));
-        if ui
-            .put(sub_btn_r, egui::Button::new(if win.show_subpanel { "Objects v" } else { "Objects >" }).small())
-            .clicked()
-        {
+        let sub_btn_r = Rect::from_min_size(Pos2::new(obj_btn_x, hdr_r.top() + 3.0), Vec2::new(24.0, 20.0));
+        let sub_resp = ui.interact(sub_btn_r, ui.id().with(("obj_icon_btn", win.id)), egui::Sense::click());
+        let sub_bg = if win.show_subpanel {
+            pal.active_bg
+        } else if sub_resp.hovered() {
+            pal.btn_bg
+        } else {
+            Color32::TRANSPARENT
+        };
+        let sub_fg = if win.show_subpanel { pal.active_fg } else { pal.text_primary };
+        ui.painter().rect_filled(sub_btn_r, 3.0, sub_bg);
+        paint_objects_icon(ui.painter(), sub_btn_r, sub_fg);
+        if sub_resp.on_hover_text("Toggle Window Objects").clicked() {
             win.show_subpanel = !win.show_subpanel;
         }
         if can_close {
@@ -1349,15 +1715,15 @@ impl GViewerApp {
                 div_r,
                 0.0,
                 if div_resp.hovered() || div_resp.dragged() {
-                    Color32::from_rgb(180, 195, 215)
+                    pal.active_bg
                 } else {
-                    Color32::from_rgb(225, 228, 235)
+                    pal.border
                 },
             );
 
-            ui.painter().rect_filled(sub_r, 0.0, Color32::from_rgb(244, 246, 249));
+            ui.painter().rect_filled(sub_r, 0.0, pal.subpanel_bg);
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(sub_r.shrink(6.0)), |ui| {
-                ui.label(RichText::new("Window Objects").strong().size(11.0).color(Color32::from_rgb(65, 72, 85)));
+                ui.label(RichText::new("Window Objects").strong().size(11.0).color(pal.text_primary));
                 ui.separator();
                 if win.items.is_empty() {
                     ui.label(RichText::new("Drag SEG-Y here").size(10.5).color(Color32::GRAY));
@@ -1417,6 +1783,20 @@ impl GViewerApp {
                                         item.clip_max = v.max_amp;
                                         obj_changed = true;
                                     }
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 3.0;
+                                        if ui.checkbox(&mut item.agc_enabled, "AGC").changed() {
+                                            obj_changed = true;
+                                        }
+                                        if item.agc_enabled {
+                                            if ui
+                                                .add(egui::DragValue::new(&mut item.agc_win_ms).speed(5.0).range(20.0..=1000.0).suffix(" ms"))
+                                                .changed()
+                                            {
+                                                obj_changed = true;
+                                            }
+                                        }
+                                    });
                                 });
                                 if obj_changed {
                                     win.state_2d.invalidate_texture();
@@ -1424,7 +1804,49 @@ impl GViewerApp {
                                 ui.add_space(2.0);
                             }
                         }
-                        if win.kind == WindowKind::View3D || has_3d_vol {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Operations").strong().size(11.0).color(pal.text_primary));
+                        ui.separator();
+                        let mut op_changed = false;
+                        if ui.checkbox(&mut win.state_2d.show_color, "Color").changed() {
+                            op_changed = true;
+                        }
+                        if ui.checkbox(&mut win.state_2d.show_wiggle, "Wiggle").changed() {
+                            op_changed = true;
+                        }
+                        if ui.checkbox(&mut win.state_2d.show_timelines, "Timelines").changed() {
+                            op_changed = true;
+                        }
+                        if ui.checkbox(&mut win.state_2d.show_header_plot, "Header Plot").changed() {
+                            op_changed = true;
+                        }
+                        if ui.checkbox(&mut win.state_2d.reversed_polarity, "Reversed").changed() {
+                            op_changed = true;
+                        }
+                        egui::ComboBox::from_id_salt(("win_cmap_combo", win.id))
+                            .selected_text(match win.cmap {
+                                Colormap::RedWhiteBlue => "Red-White-Blue",
+                                Colormap::BlueWhiteRed => "Blue-White-Red",
+                                Colormap::Grayscale => "Grayscale",
+                                Colormap::SeismicClassic => "Seismic Classic",
+                            })
+                            .width(120.0)
+                            .show_ui(ui, |ui| {
+                                for (cm, lbl) in [
+                                    (Colormap::RedWhiteBlue, "Red-White-Blue"),
+                                    (Colormap::BlueWhiteRed, "Blue-White-Red"),
+                                    (Colormap::Grayscale, "Grayscale"),
+                                    (Colormap::SeismicClassic, "Seismic Classic"),
+                                ] {
+                                    if ui.selectable_value(&mut win.cmap, cm, lbl).changed() {
+                                        op_changed = true;
+                                    }
+                                }
+                            });
+                        if op_changed {
+                            win.state_2d.invalidate_texture();
+                        }
+                        if win.render_3d || has_3d_vol {
                             ui.add_space(6.0);
                             ui.label(RichText::new("3D Cube & Cut Plane").strong().size(11.0).color(Color32::from_rgb(65, 72, 85)));
                             ui.separator();
@@ -1518,27 +1940,35 @@ impl GViewerApp {
             let vol_idx = w_item.vol_idx;
             if let Some(vol) = proc_volumes.get(vol_idx) {
                 let clip_val = vol.max_amp.abs().max(vol.min_amp.abs()).max(1e-6) * clip_pct;
-                match win.kind {
-                    WindowKind::View2D => {
+                if !win.render_3d {
                         let slice_idx = match win.slice_axis {
                             SliceAxis::Inline => win.inline_idx,
                             SliceAxis::Crossline => win.xline_idx,
                             SliceAxis::TimeSlice => win.time_idx,
                             SliceAxis::ArbitraryCut => 0,
                         };
-                        let slice = vol.extract_slice(
+                        let mut slice = vol.extract_slice(
                             win.slice_axis,
                             slice_idx,
                             win.state_3d.cut_az_deg,
                             win.state_3d.cut_dip_deg,
                             win.state_3d.cut_offset,
                         );
+                        if w_item.agc_enabled && slice.rows > 2 {
+                            let hw = ((w_item.agc_win_ms / 2.0) / slice.row_step_ms.max(0.1)).round().max(2.0) as usize;
+                            for tr in slice.data.chunks_exact_mut(slice.rows) {
+                                apply_rms_agc(tr, hw);
+                            }
+                        }
+                        let active_cmap = win.cmap;
                         let tex_key = ((vol_idx as u64) << 48)
                             ^ ((win.slice_axis as u64) << 40)
                             ^ ((slice_idx as u64) << 24)
-                            ^ ((cmap as u64) << 16)
+                            ^ ((active_cmap as u64) << 16)
                             ^ ((w_item.gain.to_bits() as u64) << 4)
                             ^ ((w_item.custom_clip as u64) << 3)
+                            ^ ((w_item.agc_enabled as u64) << 2)
+                            ^ (w_item.agc_win_ms.to_bits() as u64).rotate_left(7)
                             ^ (w_item.clip_min.to_bits() as u64).rotate_left(13)
                             ^ (w_item.clip_max.to_bits() as u64).rotate_left(29);
                         let changed = render_seismic_2d(
@@ -1547,7 +1977,7 @@ impl GViewerApp {
                             canvas_r,
                             &slice,
                             &mut win.state_2d,
-                            cmap,
+                            active_cmap,
                             w_item.gain,
                             w_item.custom_clip,
                             w_item.clip_min,
@@ -1561,8 +1991,7 @@ impl GViewerApp {
                         if win.state_2d.selected_col.is_some() {
                             trace_windows.push((win.id, vol.name.clone(), slice));
                         }
-                    }
-                    WindowKind::View3D => {
+                } else {
                         let changed = render_cube_3d(
                             ui,
                             win.id,
@@ -1573,7 +2002,7 @@ impl GViewerApp {
                             win.xline_idx,
                             win.time_idx,
                             win.slice_axis,
-                            cmap,
+                            win.cmap,
                             w_item.gain,
                             w_item.custom_clip,
                             w_item.clip_min,
@@ -1588,18 +2017,17 @@ impl GViewerApp {
                                 win.state_3d.pan,
                             ));
                         }
-                    }
                 }
             }
         } else {
             let p = ui.painter_at(canvas_r);
-            p.rect_filled(canvas_r, 0.0, Color32::WHITE);
+            p.rect_filled(canvas_r, 0.0, pal.canvas_bg);
             p.text(
                 canvas_r.center(),
                 egui::Align2::CENTER_CENTER,
                 "Drop SEG-Y file here\n(from Finder or Project Tree)",
                 FontId::proportional(13.0),
-                Color32::from_rgb(135, 142, 155),
+                pal.text_muted,
             );
         }
     }
@@ -1661,6 +2089,12 @@ impl eframe::App for GViewerApp {
             self.refresh_watched_folder();
         }
 
+        let pal = ThemePalette::from_dark(self.theme_dark);
+
+        if self.last_config_save.elapsed().as_secs_f32() >= 2.5 {
+            self.save_current_folder_config();
+        }
+
         #[cfg(target_os = "macos")]
         {
             if !self.mac_menu.initialized {
@@ -1689,132 +2123,184 @@ impl eframe::App for GViewerApp {
                     self.show_diff_window = true;
                 } else if ev.id == self.mac_menu.help_id {
                     self.show_shortcuts = !self.show_shortcuts;
-                } else if ev.id == self.mac_menu.add_2d_id {
-                    let id = self.next_win_id;
-                    self.next_win_id += 1;
-                    self.windows.push(ViewportWindow::new(id, WindowKind::View2D));
-                    self.active_win_id = id;
-                    if self.mode == WorkspaceMode::Mode3D {
-                        self.mode = WorkspaceMode::Mode2D;
-                    }
-                } else if ev.id == self.mac_menu.add_3d_id {
-                    let id = self.next_win_id;
-                    self.next_win_id += 1;
-                    self.windows.push(ViewportWindow::new(id, WindowKind::View3D));
-                    self.active_win_id = id;
-                    if self.mode == WorkspaceMode::Mode2D {
-                        self.mode = WorkspaceMode::Mode3D;
-                    }
+                } else if ev.id == self.mac_menu.theme_light_id {
+                    self.theme_dark = false;
+                    Self::apply_theme(ctx, false);
+                    self.save_current_folder_config();
+                } else if ev.id == self.mac_menu.theme_dark_id {
+                    self.theme_dark = true;
+                    Self::apply_theme(ctx, true);
+                    self.save_current_folder_config();
+                } else if ev.id == self.mac_menu.reset_config_id {
+                    self.reset_all_settings(ctx);
                 } else if ev.id == self.mac_menu.cmap_rwb_id {
                     self.cmap = Colormap::RedWhiteBlue;
-                    for w in &mut self.windows { w.state_2d.invalidate_texture(); }
+                    for w in self.active_windows_mut() { w.state_2d.invalidate_texture(); }
                 } else if ev.id == self.mac_menu.cmap_bwr_id {
                     self.cmap = Colormap::BlueWhiteRed;
-                    for w in &mut self.windows { w.state_2d.invalidate_texture(); }
+                    for w in self.active_windows_mut() { w.state_2d.invalidate_texture(); }
                 } else if ev.id == self.mac_menu.cmap_gray_id {
                     self.cmap = Colormap::Grayscale;
-                    for w in &mut self.windows { w.state_2d.invalidate_texture(); }
+                    for w in self.active_windows_mut() { w.state_2d.invalidate_texture(); }
                 } else if ev.id == self.mac_menu.cmap_classic_id {
                     self.cmap = Colormap::SeismicClassic;
-                    for w in &mut self.windows { w.state_2d.invalidate_texture(); }
+                    for w in self.active_windows_mut() { w.state_2d.invalidate_texture(); }
                 } else if ev.id == self.mac_menu.op_hdr_id {
-                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == self.active_win_id) {
+                    let wid = self.active_win_id;
+                    if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
                         w.state_2d.show_header_plot = !w.state_2d.show_header_plot;
                     }
                 } else if ev.id == self.mac_menu.op_wiggle_id {
-                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == self.active_win_id) {
+                    let wid = self.active_win_id;
+                    if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
                         w.state_2d.show_wiggle = !w.state_2d.show_wiggle;
                     }
                 } else if ev.id == self.mac_menu.op_color_id {
-                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == self.active_win_id) {
+                    let wid = self.active_win_id;
+                    if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
                         w.state_2d.show_color = !w.state_2d.show_color;
                     }
                 } else if ev.id == self.mac_menu.op_timelines_id {
-                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == self.active_win_id) {
+                    let wid = self.active_win_id;
+                    if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
                         w.state_2d.show_timelines = !w.state_2d.show_timelines;
                     }
                 } else if ev.id == self.mac_menu.op_polarity_id {
-                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == self.active_win_id) {
+                    let wid = self.active_win_id;
+                    if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
                         w.state_2d.reversed_polarity = !w.state_2d.reversed_polarity;
                         w.state_2d.invalidate_texture();
                     }
                 } else if ev.id == self.mac_menu.op_cube_box_id {
-                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == self.active_win_id) {
+                    let wid = self.active_win_id;
+                    if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
                         w.state_3d.show_box = !w.state_3d.show_box;
                     }
                 } else if ev.id == self.mac_menu.op_cutaway_id {
-                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == self.active_win_id) {
+                    let wid = self.active_win_id;
+                    if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
                         w.state_3d.cutaway_mode = !w.state_3d.cutaway_mode;
                     }
                 } else if ev.id == self.mac_menu.op_cut_plane_id {
-                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == self.active_win_id) {
+                    let wid = self.active_win_id;
+                    if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
                         w.state_3d.show_cut = !w.state_3d.show_cut;
-                    }
-                } else if ev.id == self.mac_menu.op_agc_id {
-                    self.agc_enabled = !self.agc_enabled;
-                    self.reprocess_all();
-                } else if ev.id == self.mac_menu.op_gagc_id {
-                    self.gagc_mode = !self.gagc_mode;
-                    if self.agc_enabled {
-                        self.reprocess_all();
                     }
                 }
             }
         }
 
-        // Left Icon Rail (2D, 3D, 2D/3D, Hdr, Gear — NO FFT!)
+        // Left Icon Rail: 10 colored-dot Workspaces (1..10), Headers table icon, Gear toggle
         egui::SidePanel::left("icon_rail")
             .exact_width(56.0)
             .resizable(false)
-            .frame(egui::Frame::none().fill(Color32::WHITE).inner_margin(egui::Margin::symmetric(4.0, 8.0)))
+            .frame(
+                egui::Frame::none()
+                    .fill(pal.rail_bg)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .inner_margin(egui::Margin::symmetric(4.0, 8.0)),
+            )
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
-                    let nav_btn = |ui: &mut egui::Ui, active: bool, lbl: &str, tip: &str| -> bool {
-                        let fill = if active { Color32::from_rgb(224, 234, 248) } else { Color32::TRANSPARENT };
-                        let tc = if active { Color32::from_rgb(0, 76, 151) } else { Color32::from_rgb(75, 82, 95) };
-                        let btn = egui::Button::new(RichText::new(lbl).strong().size(11.0).color(tc))
-                            .fill(fill)
-                            .min_size(Vec2::new(46.0, 32.0));
-                        ui.add(btn).on_hover_text(tip).clicked()
-                    };
+                    let ws_scroll_h = (ui.available_height() - 84.0).max(120.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("ws_rail_scroll")
+                        .max_height(ws_scroll_h)
+                        .show(ui, |ui| {
+                            for wi in 0..15 {
+                                let active = self.mode == WorkspaceMode::Workspace(wi);
+                                let (r, resp) = ui.allocate_exact_size(Vec2::new(46.0, 24.0), egui::Sense::click());
+                                let fill = if active {
+                                    pal.active_bg
+                                } else if resp.hovered() {
+                                    pal.btn_bg
+                                } else {
+                                    Color32::TRANSPARENT
+                                };
+                                let tc = if active { pal.active_fg } else { pal.text_primary };
+                                ui.painter().rect_filled(r, 4.0, fill);
+                                ui.painter().circle_filled(
+                                    Pos2::new(r.left() + 9.0, r.center().y),
+                                    3.2,
+                                    WORKSPACE_DOT_COLORS[wi],
+                                );
+                                ui.painter().text(
+                                    Pos2::new(r.left() + 17.0, r.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    format!("{}", wi + 1),
+                                    FontId::proportional(11.0),
+                                    tc,
+                                );
+                                if resp
+                                    .on_hover_text(format!("Workspace {}", wi + 1))
+                                    .clicked()
+                                {
+                                    self.active_workspace = wi;
+                                    self.mode = WorkspaceMode::Workspace(wi);
+                                    if let Some(first) = self.active_windows().first() {
+                                        self.active_win_id = first.id;
+                                    }
+                                }
+                                ui.add_space(2.0);
+                            }
+                        });
 
-                    if nav_btn(ui, self.mode == WorkspaceMode::Mode2D, "2D", "2D Windows (Cmd+1)") {
-                        self.mode = WorkspaceMode::Mode2D;
-                    }
-                    ui.add_space(4.0);
-                    if nav_btn(ui, self.mode == WorkspaceMode::Mode3D, "3D", "3D Windows (Cmd+2)") {
-                        self.mode = WorkspaceMode::Mode3D;
-                    }
-                    ui.add_space(4.0);
-                    if nav_btn(ui, self.mode == WorkspaceMode::Mode2D3D, "2D/3D", "2D / 3D Split View (Cmd+3)") {
-                        self.mode = WorkspaceMode::Mode2D3D;
-                    }
-                    ui.add_space(4.0);
-                    if nav_btn(ui, self.mode == WorkspaceMode::Headers, "Hdr", "EBCDIC, Binary & Trace Headers (Cmd+4)") {
+                    ui.separator();
+
+                    // Headers icon button (table/binary icon)
+                    let hdr_active = self.mode == WorkspaceMode::Headers;
+                    let (hdr_r, hdr_resp) = ui.allocate_exact_size(Vec2::new(46.0, 30.0), egui::Sense::click());
+                    let hdr_fill = if hdr_active {
+                        pal.active_bg
+                    } else if hdr_resp.hovered() {
+                        pal.btn_bg
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    let hdr_fg = if hdr_active { pal.active_fg } else { pal.text_primary };
+                    ui.painter().rect_filled(hdr_r, 4.0, hdr_fill);
+                    paint_table_icon(ui.painter(), Rect::from_center_size(hdr_r.center(), Vec2::splat(20.0)), hdr_fg);
+                    if hdr_resp
+                        .on_hover_text("EBCDIC, Binary & Trace Headers (Cmd+4)")
+                        .clicked()
+                    {
                         self.mode = WorkspaceMode::Headers;
                     }
-                    ui.separator();
-                    if nav_btn(ui, self.show_sidebar, "⚙", "Toggle Panel Object (Cmd+\\ / Shift+F11)") {
+
+                    ui.add_space(4.0);
+                    let gear_fill = if self.show_sidebar { pal.active_bg } else { Color32::TRANSPARENT };
+                    let gear_fg = if self.show_sidebar { pal.active_fg } else { pal.text_primary };
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("⚙").strong().size(12.0).color(gear_fg))
+                                .fill(gear_fill)
+                                .min_size(Vec2::new(46.0, 30.0)),
+                        )
+                        .on_hover_text("Toggle Project Objects (Cmd+\\ / Shift+F11)")
+                        .clicked()
+                    {
                         self.show_sidebar = !self.show_sidebar;
                     }
                 });
             });
 
-        // Collapsible Left Project Tree (Clean clickable & draggable objects, NO Gain/Min/Max, NO 3D Cube!)
+        // Collapsible & Resizable Left Project Tree with horizontal + vertical scroll
         if self.show_sidebar {
             egui::SidePanel::left("objects_panel")
-                .exact_width(210.0)
-                .resizable(false)
+                .default_width(self.sidebar_width)
+                .width_range(140.0..=520.0)
+                .resizable(true)
                 .frame(
                     egui::Frame::none()
-                        .fill(Color32::from_rgb(250, 251, 253))
-                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(220, 224, 232)))
+                        .fill(pal.sidebar_bg)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
                         .inner_margin(egui::Margin::same(8.0)),
                 )
                 .show(ctx, |ui| {
+                    self.sidebar_width = (ui.available_width() + 16.0).clamp(140.0, 520.0);
                     egui::Frame::none()
-                        .fill(Color32::WHITE)
-                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(214, 220, 228)))
+                        .fill(pal.canvas_bg)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
                         .rounding(4.0)
                         .inner_margin(egui::Margin::symmetric(6.0, 4.0))
                         .show(ui, |ui| {
@@ -1825,10 +2311,18 @@ impl eframe::App for GViewerApp {
                     ui.horizontal(|ui| {
                         let (badge_rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), egui::Sense::hover());
                         ui.painter().rect_filled(badge_rect, 2.5, Color32::from_rgb(242, 169, 44));
-                        ui.label(RichText::new("Project Objects").strong().size(12.0).color(Color32::from_rgb(55, 62, 74)));
+                        ui.label(RichText::new("Project Objects").strong().size(12.0).color(pal.text_primary));
                         if self.watched_folder.is_some() {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("Refresh").on_hover_text("Scan opened folder for new SEG-Y files").clicked() {
+                                let (ref_r, ref_resp) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::click());
+                                if ref_resp.hovered() {
+                                    ui.painter().rect_filled(ref_r, 3.0, pal.btn_bg);
+                                }
+                                paint_refresh_icon(ui.painter(), ref_r, pal.text_primary);
+                                if ref_resp
+                                    .on_hover_text("Scan opened folder for new SEG-Y files")
+                                    .clicked()
+                                {
                                     self.refresh_watched_folder();
                                 }
                             });
@@ -1836,9 +2330,9 @@ impl eframe::App for GViewerApp {
                     });
                     ui.separator();
 
-                    egui::ScrollArea::vertical().id_salt("proj_objs_scroll").show(ui, |ui| {
+                    egui::ScrollArea::both().id_salt("proj_objs_scroll").show(ui, |ui| {
                     if self.proc_volumes.is_empty() {
-                        ui.label(RichText::new("No SEG-Y loaded.\nDrop files or use File -> Open.").size(11.0).color(Color32::GRAY));
+                        ui.label(RichText::new("No SEG-Y loaded.\nDrop files or use File -> Open.").size(11.0).color(pal.text_muted));
                     } else {
                         let mut remove_idx: Option<usize> = None;
                         for idx in 0..self.proc_volumes.len() {
@@ -1853,12 +2347,15 @@ impl eframe::App for GViewerApp {
                             }
                             let is_selected = self.selected_proj_vol == Some(idx);
                             let row_frame = if is_selected {
-                                egui::Frame::none().fill(Color32::from_rgb(228, 238, 252)).rounding(3.0).inner_margin(egui::Margin::symmetric(4.0, 2.0))
+                                egui::Frame::none().fill(pal.active_bg).rounding(3.0).inner_margin(egui::Margin::symmetric(4.0, 2.0))
                             } else {
                                 egui::Frame::none().inner_margin(egui::Margin::symmetric(4.0, 2.0))
                             };
                             row_frame.show(ui, |ui| {
                                 ui.horizontal(|ui| {
+                                    if ui.small_button("×").on_hover_text("Remove from project").clicked() {
+                                        remove_idx = Some(idx);
+                                    }
                                     let col = Color32::from_rgb(accent[0], accent[1], accent[2]);
                                     let tag = if is_3d { "3D" } else { "2D" };
                                     ui.label(RichText::new(tag).strong().size(10.0).color(col));
@@ -1867,9 +2364,8 @@ impl eframe::App for GViewerApp {
                                         egui::Label::new(
                                             RichText::new(&name_str)
                                                 .size(11.5)
-                                                .color(if is_selected { Color32::from_rgb(0, 76, 151) } else { Color32::from_rgb(45, 52, 64) }),
+                                                .color(if is_selected { pal.active_fg } else { pal.text_primary }),
                                         )
-                                        .truncate()
                                         .sense(egui::Sense::click_and_drag()),
                                     );
                                     if drag_resp.clicked() {
@@ -1882,13 +2378,7 @@ impl eframe::App for GViewerApp {
                                     if drag_resp.hovered() {
                                         ctx.set_cursor_icon(egui::CursorIcon::Grab);
                                     }
-                                    drag_resp.on_hover_text("Click to select for Headers, or drag onto any 2D/3D window");
-
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if ui.small_button("×").on_hover_text("Remove from project").clicked() {
-                                            remove_idx = Some(idx);
-                                        }
-                                    });
+                                    drag_resp.on_hover_text("Click to select for Headers, or drag onto any window");
                                 });
                             });
                         }
@@ -1906,8 +2396,8 @@ impl eframe::App for GViewerApp {
             .resizable(false)
             .frame(
                 egui::Frame::none()
-                    .fill(Color32::from_rgb(250, 251, 253))
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(220, 224, 232)))
+                    .fill(pal.sidebar_bg)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
                     .inner_margin(egui::Margin::symmetric(2.0, 8.0)),
             )
             .show(ctx, |_ui| {});
@@ -1999,23 +2489,23 @@ impl eframe::App for GViewerApp {
                 });
         }
 
-        // Bottom Status Bar (matches SeiSee / g-Viewer status bar)
+        // Bottom Status Bar
         egui::TopBottomPanel::bottom("status_bar")
             .exact_height(22.0)
             .frame(
                 egui::Frame::none()
-                    .fill(Color32::from_rgb(244, 246, 249))
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(218, 222, 230)))
+                    .fill(pal.subpanel_bg)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
                     .inner_margin(egui::Margin::symmetric(10.0, 2.0)),
             )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.label(RichText::new(&self.status_msg).size(11.0).color(Color32::from_rgb(70, 78, 92)));
+                    ui.label(RichText::new(&self.status_msg).size(11.0).color(pal.text_primary));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
                             RichText::new("Trc= —   T= —   Amp= —")
                                 .size(11.0)
-                                .color(Color32::from_rgb(100, 108, 122)),
+                                .color(pal.text_muted),
                         );
                     });
                 });
@@ -2026,17 +2516,21 @@ impl eframe::App for GViewerApp {
         let mut sync_2d_src: Option<(f32, f32, Vec2)> = None;
         let mut sync_3d_src: Option<(f32, f32, f32, Vec2)> = None;
         let mut link_slice_src: Option<(SliceAxis, usize, usize, usize, usize, Cube3DState)> = None;
-        let mut close_win_idx: Option<usize> = None;
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(Color32::from_rgb(240, 242, 246)))
+            .frame(egui::Frame::none().fill(pal.workspace_bg))
             .show(ctx, |ui| {
                 match self.mode {
                     WorkspaceMode::Headers => {
                         let hdr_vi = self
                             .selected_proj_vol
                             .filter(|&i| i < self.proc_volumes.len())
-                            .or_else(|| self.windows.iter().find(|w| w.id == self.active_win_id).and_then(|w| w.first_visible_vol()))
+                            .or_else(|| {
+                                self.active_windows()
+                                    .iter()
+                                    .find(|w| w.id == self.active_win_id)
+                                    .and_then(|w| w.first_visible_vol())
+                            })
                             .or_else(|| if self.proc_volumes.is_empty() { None } else { Some(0) });
                         if let Some(vi) = hdr_vi {
                             views::render_headers_view(ui, &mut self.proc_volumes[vi], &mut self.headers_selected_trace, &mut self.status_msg);
@@ -2046,214 +2540,194 @@ impl eframe::App for GViewerApp {
                             });
                         }
                     }
-                    WorkspaceMode::Mode2D | WorkspaceMode::Mode3D => {
-                        let target_kind = if self.mode == WorkspaceMode::Mode2D {
-                            WindowKind::View2D
-                        } else {
-                            WindowKind::View3D
-                        };
-                        let matching_indices: Vec<usize> = self
-                            .windows
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, w)| w.kind == target_kind)
-                            .map(|(i, _)| i)
-                            .collect();
+                    WorkspaceMode::Workspace(ws_idx) => {
+                        let ws_idx = ws_idx.min(self.workspaces.len() - 1);
+                        let mut next_win_id = self.next_win_id;
+                        {
+                            let ws = &mut self.workspaces[ws_idx];
+                            ws.ensure_grid(&mut next_win_id);
 
-                        if matching_indices.is_empty() {
-                            ui.centered_and_justified(|ui| {
-                                ui.label("No windows of this type. Use '+ Add Window' in the top bar.");
+                            // Workspace N x M layout bar
+                            let top_bar_r = Rect::from_min_size(
+                                ui.available_rect_before_wrap().min,
+                                Vec2::new(ui.available_width(), 26.0),
+                            );
+                            ui.painter().rect_filled(top_bar_r, 0.0, pal.win_hdr_bg);
+                            ui.painter().line_segment(
+                                [Pos2::new(top_bar_r.left(), top_bar_r.bottom()), Pos2::new(top_bar_r.right(), top_bar_r.bottom())],
+                                Stroke::new(1.0_f32, pal.border),
+                            );
+                            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(top_bar_r.shrink2(Vec2::new(8.0, 2.0))), |ui| {
+                                ui.horizontal_centered(|ui| {
+                                    let (dot_r, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
+                                    ui.painter().circle_filled(dot_r.center(), 4.0, WORKSPACE_DOT_COLORS[ws_idx]);
+                                    ui.label(RichText::new(format!("Workspace {}", ws_idx + 1)).strong().size(11.5).color(pal.text_primary));
+                                    ui.separator();
+                                    ui.label(RichText::new("Layout:").size(11.0).color(pal.text_muted));
+                                    if ui.add(egui::DragValue::new(&mut ws.rows).range(1..=20).speed(0.1)).on_hover_text("Rows (N)").changed() {
+                                        ws.ensure_grid(&mut next_win_id);
+                                    }
+                                    ui.label(RichText::new("×").size(11.0).color(pal.text_muted));
+                                    if ui.add(egui::DragValue::new(&mut ws.cols).range(1..=20).speed(0.1)).on_hover_text("Columns (M)").changed() {
+                                        ws.ensure_grid(&mut next_win_id);
+                                    }
+                                });
                             });
-                        } else if matching_indices.len() == 2 {
-                            let avail = ui.available_rect_before_wrap();
-                            let split_w = 6.0;
-                            let left_w = ((avail.width() - split_w) * self.split_same_ratio).clamp(180.0, avail.width() - 180.0 - split_w);
-                            let left_rect = Rect::from_min_size(avail.min, Vec2::new(left_w, avail.height()));
-                            let div_rect = Rect::from_min_size(Pos2::new(avail.left() + left_w, avail.top()), Vec2::new(split_w, avail.height()));
-                            let right_rect = Rect::from_min_size(
-                                Pos2::new(avail.left() + left_w + split_w, avail.top()),
-                                Vec2::new(avail.width() - left_w - split_w, avail.height()),
-                            );
-                            let div_resp = ui.interact(div_rect, ui.id().with("split_same_divider"), egui::Sense::drag());
-                            if div_resp.hovered() || div_resp.dragged() {
-                                ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-                            }
-                            if div_resp.dragged() {
-                                self.split_same_ratio = ((self.split_same_ratio * avail.width() + div_resp.drag_delta().x) / avail.width()).clamp(0.2, 0.8);
-                            }
-                            ui.painter().rect_filled(
-                                div_rect,
-                                0.0,
-                                if div_resp.hovered() || div_resp.dragged() {
-                                    Color32::from_rgb(180, 195, 215)
-                                } else {
-                                    Color32::from_rgb(222, 226, 234)
-                                },
-                            );
-                            for (r, wi) in [(left_rect, matching_indices[0]), (right_rect, matching_indices[1])] {
-                                let can_close = self.windows.len() > 1;
-                                let mut close_req = false;
-                                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(r), |ui| {
-                                    Self::render_viewport_window(
-                                        ui,
-                                        &mut self.windows[wi],
-                                        &self.proc_volumes,
-                                        &mut self.active_win_id,
-                                        self.cmap,
-                                        self.clip_pct,
-                                        can_close,
-                                        &mut close_req,
-                                        &mut trace_windows,
-                                        &mut sync_2d_src,
-                                        &mut sync_3d_src,
-                                        &mut link_slice_src,
-                                        &mut self.confirm_remove_win_obj,
-                                        &dropped_os_files,
-                                        &mut os_drop_target_win,
-                                    );
-                                });
-                                if close_req {
-                                    close_win_idx = Some(wi);
-                                }
-                            }
-                        } else {
-                            let avail = ui.available_rect_before_wrap();
-                            let count = matching_indices.len();
-                            let pane_w = (avail.width() - (count as f32 - 1.0) * 4.0) / count as f32;
-                            for (slot, &wi) in matching_indices.iter().enumerate() {
-                                let r = Rect::from_min_size(
-                                    Pos2::new(avail.left() + slot as f32 * (pane_w + 4.0), avail.top()),
-                                    Vec2::new(pane_w, avail.height()),
-                                );
-                                let can_close = self.windows.len() > 1;
-                                let mut close_req = false;
-                                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(r), |ui| {
-                                    Self::render_viewport_window(
-                                        ui,
-                                        &mut self.windows[wi],
-                                        &self.proc_volumes,
-                                        &mut self.active_win_id,
-                                        self.cmap,
-                                        self.clip_pct,
-                                        can_close,
-                                        &mut close_req,
-                                        &mut trace_windows,
-                                        &mut sync_2d_src,
-                                        &mut sync_3d_src,
-                                        &mut link_slice_src,
-                                        &mut self.confirm_remove_win_obj,
-                                        &dropped_os_files,
-                                        &mut os_drop_target_win,
-                                    );
-                                });
-                                if close_req {
-                                    close_win_idx = Some(wi);
-                                }
-                            }
-                        }
-                    }
-                    WorkspaceMode::Mode2D3D => {
-                        let avail = ui.available_rect_before_wrap();
-                        let split_w = 6.0;
-                        let left_w = ((avail.width() - split_w) * self.split_ratio).clamp(180.0, avail.width() - 180.0 - split_w);
-                        let left_rect = Rect::from_min_size(avail.min, Vec2::new(left_w, avail.height()));
-                        let div_rect = Rect::from_min_size(Pos2::new(avail.left() + left_w, avail.top()), Vec2::new(split_w, avail.height()));
-                        let right_rect = Rect::from_min_size(
-                            Pos2::new(avail.left() + left_w + split_w, avail.top()),
-                            Vec2::new(avail.width() - left_w - split_w, avail.height()),
-                        );
+                            ui.advance_cursor_after_rect(top_bar_r);
 
-                        let div_resp = ui.interact(div_rect, ui.id().with("split_divider"), egui::Sense::drag());
-                        if div_resp.hovered() || div_resp.dragged() {
-                            ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-                        }
-                        if div_resp.dragged() {
-                            self.split_ratio = ((self.split_ratio * avail.width() + div_resp.drag_delta().x) / avail.width()).clamp(0.2, 0.8);
-                        }
-                        ui.painter().rect_filled(
-                            div_rect,
-                            0.0,
-                            if div_resp.hovered() || div_resp.dragged() {
-                                Color32::from_rgb(180, 195, 215)
+                            let avail = ui.available_rect_before_wrap();
+                            let rows = ws.rows.max(1);
+                            let cols = ws.cols.max(1);
+                            if rows == 1 && cols == 1 {
+                                let mut dummy_close = false;
+                                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(avail), |ui| {
+                                    Self::render_viewport_window(
+                                        ui,
+                                        &mut ws.windows[0],
+                                        &self.proc_volumes,
+                                        &mut self.active_win_id,
+                                        self.cmap,
+                                        self.clip_pct,
+                                        pal,
+                                        false,
+                                        &mut dummy_close,
+                                        &mut trace_windows,
+                                        &mut sync_2d_src,
+                                        &mut sync_3d_src,
+                                        &mut link_slice_src,
+                                        &mut self.confirm_remove_win_obj,
+                                        &dropped_os_files,
+                                        &mut os_drop_target_win,
+                                    );
+                                });
                             } else {
-                                Color32::from_rgb(222, 226, 234)
-                            },
-                        );
+                                let gap = 5.0_f32;
+                                let sum_cw: f32 = ws.col_weights.iter().sum::<f32>().max(0.1);
+                                let sum_rh: f32 = ws.row_weights.iter().sum::<f32>().max(0.1);
+                                let base_w = (avail.width() - gap * (cols as f32 - 1.0)).max(cols as f32 * 380.0);
+                                let base_h = (avail.height() - gap * (rows as f32 - 1.0)).max(rows as f32 * 280.0);
+                                let col_ws: Vec<f32> = ws.col_weights.iter().map(|w| (base_w * (w / sum_cw)).max(220.0)).collect();
+                                let row_hs: Vec<f32> = ws.row_weights.iter().map(|h| (base_h * (h / sum_rh)).max(180.0)).collect();
+                                let total_w: f32 = col_ws.iter().sum::<f32>() + (cols as f32 - 1.0) * gap;
+                                let total_h: f32 = row_hs.iter().sum::<f32>() + (rows as f32 - 1.0) * gap;
 
-                        if let Some(wi2d) = self.windows.iter().position(|w| w.kind == WindowKind::View2D) {
-                            let can_close = self.windows.len() > 1;
-                            let mut close_req = false;
-                            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(left_rect), |ui| {
-                                Self::render_viewport_window(
-                                    ui,
-                                    &mut self.windows[wi2d],
-                                    &self.proc_volumes,
-                                    &mut self.active_win_id,
-                                    self.cmap,
-                                    self.clip_pct,
-                                    can_close,
-                                    &mut close_req,
-                                    &mut trace_windows,
-                                    &mut sync_2d_src,
-                                    &mut sync_3d_src,
-                                    &mut link_slice_src,
-                                    &mut self.confirm_remove_win_obj,
-                                    &dropped_os_files,
-                                    &mut os_drop_target_win,
-                                );
-                            });
-                            if close_req {
-                                close_win_idx = Some(wi2d);
+                                egui::ScrollArea::both()
+                                    .id_salt(("ws_grid_scroll", ws_idx))
+                                    .show(ui, |ui| {
+                                        let (grid_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, total_h), egui::Sense::hover());
+
+                                        // Compute column x-offsets and row y-offsets
+                                        let mut col_xs = Vec::with_capacity(cols);
+                                        let mut cx = grid_rect.left();
+                                        for c_idx in 0..cols {
+                                            col_xs.push(cx);
+                                            cx += col_ws[c_idx] + gap;
+                                        }
+                                        let mut row_ys = Vec::with_capacity(rows);
+                                        let mut ry = grid_rect.top();
+                                        for r_idx in 0..rows {
+                                            row_ys.push(ry);
+                                            ry += row_hs[r_idx] + gap;
+                                        }
+
+                                        // Render windows in N x M grid
+                                        for r_idx in 0..rows {
+                                            for c_idx in 0..cols {
+                                                let wi = r_idx * cols + c_idx;
+                                                if wi >= ws.windows.len() {
+                                                    continue;
+                                                }
+                                                let cell_r = Rect::from_min_size(
+                                                    Pos2::new(col_xs[c_idx], row_ys[r_idx]),
+                                                    Vec2::new(col_ws[c_idx], row_hs[r_idx]),
+                                                );
+                                                let mut dummy_close = false;
+                                                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(cell_r), |ui| {
+                                                    Self::render_viewport_window(
+                                                        ui,
+                                                        &mut ws.windows[wi],
+                                                        &self.proc_volumes,
+                                                        &mut self.active_win_id,
+                                                        self.cmap,
+                                                        self.clip_pct,
+                                                        pal,
+                                                        false,
+                                                        &mut dummy_close,
+                                                        &mut trace_windows,
+                                                        &mut sync_2d_src,
+                                                        &mut sync_3d_src,
+                                                        &mut link_slice_src,
+                                                        &mut self.confirm_remove_win_obj,
+                                                        &dropped_os_files,
+                                                        &mut os_drop_target_win,
+                                                    );
+                                                });
+                                            }
+                                        }
+
+                                        // Draggable vertical splitters between columns
+                                        for c_idx in 0..cols.saturating_sub(1) {
+                                            let sx = col_xs[c_idx] + col_ws[c_idx];
+                                            let s_rect = Rect::from_min_size(Pos2::new(sx, grid_rect.top()), Vec2::new(gap, total_h));
+                                            let s_resp = ui.interact(s_rect, ui.id().with(("ws_col_div", ws_idx, c_idx)), egui::Sense::drag());
+                                            if s_resp.hovered() || s_resp.dragged() {
+                                                ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                                            }
+                                            if s_resp.dragged() {
+                                                let dx = s_resp.drag_delta().x;
+                                                let dw = dx * sum_cw / base_w.max(1.0);
+                                                let total_pair = ws.col_weights[c_idx] + ws.col_weights[c_idx + 1];
+                                                let min_w = (total_pair * 0.15).max(0.15);
+                                                let new_l = (ws.col_weights[c_idx] + dw).clamp(min_w, total_pair - min_w);
+                                                ws.col_weights[c_idx] = new_l;
+                                                ws.col_weights[c_idx + 1] = total_pair - new_l;
+                                            }
+                                            ui.painter().rect_filled(
+                                                s_rect,
+                                                0.0,
+                                                if s_resp.hovered() || s_resp.dragged() { pal.active_bg } else { pal.border },
+                                            );
+                                        }
+
+                                        // Draggable horizontal splitters between rows
+                                        for r_idx in 0..rows.saturating_sub(1) {
+                                            let sy = row_ys[r_idx] + row_hs[r_idx];
+                                            let s_rect = Rect::from_min_size(Pos2::new(grid_rect.left(), sy), Vec2::new(total_w, gap));
+                                            let s_resp = ui.interact(s_rect, ui.id().with(("ws_row_div", ws_idx, r_idx)), egui::Sense::drag());
+                                            if s_resp.hovered() || s_resp.dragged() {
+                                                ctx.set_cursor_icon(egui::CursorIcon::ResizeVertical);
+                                            }
+                                            if s_resp.dragged() {
+                                                let dy = s_resp.drag_delta().y;
+                                                let dh = dy * sum_rh / base_h.max(1.0);
+                                                let total_pair = ws.row_weights[r_idx] + ws.row_weights[r_idx + 1];
+                                                let min_h = (total_pair * 0.15).max(0.15);
+                                                let new_t = (ws.row_weights[r_idx] + dh).clamp(min_h, total_pair - min_h);
+                                                ws.row_weights[r_idx] = new_t;
+                                                ws.row_weights[r_idx + 1] = total_pair - new_t;
+                                            }
+                                            ui.painter().rect_filled(
+                                                s_rect,
+                                                0.0,
+                                                if s_resp.hovered() || s_resp.dragged() { pal.active_bg } else { pal.border },
+                                            );
+                                        }
+                                    });
                             }
                         }
-
-                        if let Some(wi3d) = self.windows.iter().position(|w| w.kind == WindowKind::View3D) {
-                            let can_close = self.windows.len() > 1;
-                            let mut close_req = false;
-                            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(right_rect), |ui| {
-                                Self::render_viewport_window(
-                                    ui,
-                                    &mut self.windows[wi3d],
-                                    &self.proc_volumes,
-                                    &mut self.active_win_id,
-                                    self.cmap,
-                                    self.clip_pct,
-                                    can_close,
-                                    &mut close_req,
-                                    &mut trace_windows,
-                                    &mut sync_2d_src,
-                                    &mut sync_3d_src,
-                                    &mut link_slice_src,
-                                    &mut self.confirm_remove_win_obj,
-                                    &dropped_os_files,
-                                    &mut os_drop_target_win,
-                                );
-                            });
-                            if close_req {
-                                close_win_idx = Some(wi3d);
-                            }
-                        }
+                        self.next_win_id = next_win_id;
                     }
                 }
             });
-
-        if let Some(ci) = close_win_idx {
-            self.windows.remove(ci);
-            if !self.windows.iter().any(|w| w.id == self.active_win_id) {
-                if let Some(first) = self.windows.first() {
-                    self.active_win_id = first.id;
-                }
-            }
-        }
 
         // Load any OS-dropped SEG-Y files
         for p in dropped_os_files {
             self.load_segy_path(&p, os_drop_target_win);
         }
 
-        // Apply Linked Windows Sync (zoom, camera, and slice)
+        // Apply Linked Windows Sync (zoom, camera, and slice) across active workspace
         if let Some((zx, zy, pan)) = sync_2d_src {
-            for w in &mut self.windows {
+            for w in self.active_windows_mut() {
                 if w.linked {
                     w.state_2d.zoom_x = zx;
                     w.state_2d.zoom_y = zy;
@@ -2263,7 +2737,7 @@ impl eframe::App for GViewerApp {
             }
         }
         if let Some((yaw, pitch, zoom, pan)) = sync_3d_src {
-            for w in &mut self.windows {
+            for w in self.active_windows_mut() {
                 if w.linked {
                     w.state_3d.yaw_deg = yaw;
                     w.state_3d.pitch_deg = pitch;
@@ -2276,7 +2750,7 @@ impl eframe::App for GViewerApp {
             }
         }
         if let Some((ax, il, xl, tm, st, c3d)) = link_slice_src {
-            for w in &mut self.windows {
+            for w in self.active_windows_mut() {
                 if w.linked {
                     w.slice_axis = ax;
                     w.inline_idx = il;
@@ -2310,7 +2784,7 @@ impl eframe::App for GViewerApp {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if ui.button("Remove").clicked() {
-                            if let Some(w) = self.windows.iter_mut().find(|w| w.id == wid) {
+                            if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
                                 if item_idx < w.items.len() {
                                     w.items.remove(item_idx);
                                     w.state_2d.invalidate_texture();
@@ -2330,7 +2804,7 @@ impl eframe::App for GViewerApp {
 
         // Open 1D Trace Windows for any selected traces
         for (wid, vname, slice) in trace_windows {
-            if let Some(w) = self.windows.iter_mut().find(|w| w.id == wid) {
+            if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
                 Self::draw_1d_trace_window(
                     ctx,
                     wid,
@@ -2356,6 +2830,10 @@ impl eframe::App for GViewerApp {
                 ctx.memory_mut(|m| m.data.remove::<usize>(egui::Id::new("drag_vol_idx")));
             }
         }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.save_current_folder_config();
     }
 }
 
