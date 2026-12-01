@@ -1,21 +1,60 @@
-# Rust build artifacts
+# Rust build & profiling artifacts
 /target/
 **/*.rs.bk
 *.pdb
+*.profraw
+*.profdata
+*.gcda
+*.gcno
+flamegraph.svg
+perf.data*
+/coverage/
 
-# Release packaging outputs
+# Release & packaging outputs
 /dist/
 /release-artifacts/
+*.dmg
+*.app/
+*.tar.gz
+*.zip
+*.sha256
 
-# OS & editor files
+# OS & editor metadata
 .DS_Store
+.AppleDouble
+.LSOverride
+._*
 Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+*~
 .vscode/
 .idea/
+*.iml
 *.swp
 *.swo
+*.swn
+.zed/
+.fleet/
+.cursor/
 
-# Local reverse-engineering / screenshot artifacts
+# Environment, logs & temporary files
+.env
+.env.*
+!.env.example
+*.log
+*.tmp
+*.bak
+/tmp/
+
+# Local seismic data, reverse-engineering & tracker artifacts
+*.sgy
+*.segy
+*.SGY
+*.SEGY
+*.su
 MECHANICS.md
 mechanics.json
 /shots/
+/issues/
