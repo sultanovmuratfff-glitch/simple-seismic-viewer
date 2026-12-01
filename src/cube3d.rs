@@ -104,6 +104,7 @@ pub fn render_cube_3d(
     active_axis: SliceAxis,
     cmap: Colormap,
     reversed_polarity: bool,
+    true_aspect_ratio: bool,
     gain: f32,
     custom_clip: bool,
     clip_min: f32,
@@ -154,6 +155,17 @@ pub fn render_cube_3d(
 
     let center = rect.center() + state.pan;
     let scale = rect.width().min(rect.height()) * 0.52 * state.zoom;
+
+    let (hx, hy, hz) = if true_aspect_ratio {
+        let lx = vol.nx.max(1) as f32;
+        let ly = vol.ny.max(1) as f32;
+        let lz = vol.nz.max(1) as f32;
+        let m = lx.max(ly).max(lz).max(1.0);
+        ((0.5 * lx / m).max(0.05), (0.5 * ly / m).max(0.05), (0.5 * lz / m).max(0.05))
+    } else {
+        (0.5_f32, 0.5_f32, 0.5_f32)
+    };
+    let box_pt = |u: f32, v: f32, w: f32| Vec3::new((u - 0.5) * 2.0 * hx, (v - 0.5) * 2.0 * hy, (w - 0.5) * 2.0 * hz);
 
     let auto_clip = if clip_val > 1e-9 {
         clip_val
@@ -221,7 +233,7 @@ pub fn render_cube_3d(
         add_grid_slice(res_u, res_v, &|s, t| {
             let v = s * u_max_v;
             let w = t;
-            let p = Vec3::new(u_inline - 0.5, v - 0.5, w - 0.5);
+            let p = box_pt(u_inline, v, w);
             let amp = vol.sample_trilinear(u_inline, v, w);
             (p, amp)
         });
@@ -233,7 +245,7 @@ pub fn render_cube_3d(
         add_grid_slice(res_u, res_v, &|s, t| {
             let u = s * u_max;
             let w = t;
-            let p = Vec3::new(u - 0.5, v_xline - 0.5, w - 0.5);
+            let p = box_pt(u, v_xline, w);
             let amp = vol.sample_trilinear(u, v_xline, w);
             (p, amp)
         });
@@ -244,7 +256,7 @@ pub fn render_cube_3d(
         add_grid_slice(res_u, res_v, &|s, t| {
             let u = s;
             let v = t;
-            let p = Vec3::new(u - 0.5, v - 0.5, w_time - 0.5);
+            let p = box_pt(u, v, w_time);
             let amp = vol.sample_trilinear(u, v, w_time);
             (p, amp)
         });
@@ -266,7 +278,7 @@ pub fn render_cube_3d(
             let w = t;
             let u = (0.5 + ss * dir_x + off * norm_x + (w - 0.5) * dip_shift * norm_x).clamp(0.0, 1.0);
             let v = (0.5 + ss * dir_y + off * norm_y + (w - 0.5) * dip_shift * norm_y).clamp(0.0, 1.0);
-            let p = Vec3::new(u - 0.5, v - 0.5, w - 0.5);
+            let p = box_pt(u, v, w);
             let amp = vol.sample_trilinear(u, v, w);
             (p, amp)
         });
@@ -299,10 +311,10 @@ pub fn render_cube_3d(
         };
         draw_plane_outline(
             [
-                Vec3::new(u_inline - 0.5, -0.5, -0.5),
-                Vec3::new(u_inline - 0.5, 0.5, -0.5),
-                Vec3::new(u_inline - 0.5, 0.5, 0.5),
-                Vec3::new(u_inline - 0.5, -0.5, 0.5),
+                box_pt(u_inline, 0.0, 0.0),
+                box_pt(u_inline, 1.0, 0.0),
+                box_pt(u_inline, 1.0, 1.0),
+                box_pt(u_inline, 0.0, 1.0),
             ],
             col,
             if active_axis == SliceAxis::Inline { 2.0 } else { 1.0 },
@@ -317,10 +329,10 @@ pub fn render_cube_3d(
         };
         draw_plane_outline(
             [
-                Vec3::new(-0.5, v_xline - 0.5, -0.5),
-                Vec3::new(0.5, v_xline - 0.5, -0.5),
-                Vec3::new(0.5, v_xline - 0.5, 0.5),
-                Vec3::new(-0.5, v_xline - 0.5, 0.5),
+                box_pt(0.0, v_xline, 0.0),
+                box_pt(1.0, v_xline, 0.0),
+                box_pt(1.0, v_xline, 1.0),
+                box_pt(0.0, v_xline, 1.0),
             ],
             col,
             if active_axis == SliceAxis::Crossline { 2.0 } else { 1.0 },
@@ -335,10 +347,10 @@ pub fn render_cube_3d(
         };
         draw_plane_outline(
             [
-                Vec3::new(-0.5, -0.5, w_time - 0.5),
-                Vec3::new(0.5, -0.5, w_time - 0.5),
-                Vec3::new(0.5, 0.5, w_time - 0.5),
-                Vec3::new(-0.5, 0.5, w_time - 0.5),
+                box_pt(0.0, 0.0, w_time),
+                box_pt(1.0, 0.0, w_time),
+                box_pt(1.0, 1.0, w_time),
+                box_pt(0.0, 1.0, w_time),
             ],
             col,
             if active_axis == SliceAxis::TimeSlice { 2.0 } else { 1.0 },
@@ -355,9 +367,9 @@ pub fn render_cube_3d(
         let off = state.cut_offset.clamp(-0.45, 0.45);
         let dip_shift = dip.tan() * 0.35;
         let pt = |ss: f32, w: f32| {
-            let u = (0.5 + ss * dir_x + off * norm_x + (w - 0.5) * dip_shift * norm_x).clamp(0.0, 1.0) - 0.5;
-            let v = (0.5 + ss * dir_y + off * norm_y + (w - 0.5) * dip_shift * norm_y).clamp(0.0, 1.0) - 0.5;
-            Vec3::new(u, v, w - 0.5)
+            let u = (0.5 + ss * dir_x + off * norm_x + (w - 0.5) * dip_shift * norm_x).clamp(0.0, 1.0);
+            let v = (0.5 + ss * dir_y + off * norm_y + (w - 0.5) * dip_shift * norm_y).clamp(0.0, 1.0);
+            box_pt(u, v, w)
         };
         draw_plane_outline(
             [pt(-0.5, 0.0), pt(0.5, 0.0), pt(0.5, 1.0), pt(-0.5, 1.0)],
@@ -369,21 +381,21 @@ pub fn render_cube_3d(
     // Cube wireframe bounding box + axis labels
     if state.show_box {
         let corners = [
-            Vec3::new(-0.5, -0.5, -0.5),
-            Vec3::new(0.5, -0.5, -0.5),
-            Vec3::new(0.5, 0.5, -0.5),
-            Vec3::new(-0.5, 0.5, -0.5),
-            Vec3::new(-0.5, -0.5, 0.5),
-            Vec3::new(0.5, -0.5, 0.5),
-            Vec3::new(0.5, 0.5, 0.5),
-            Vec3::new(-0.5, 0.5, 0.5),
+            Vec3::new(-hx, -hy, -hz),
+            Vec3::new(hx, -hy, -hz),
+            Vec3::new(hx, hy, -hz),
+            Vec3::new(-hx, hy, -hz),
+            Vec3::new(-hx, -hy, hz),
+            Vec3::new(hx, -hy, hz),
+            Vec3::new(hx, hy, hz),
+            Vec3::new(-hx, hy, hz),
         ];
         let edges = [
             (0, 1), (1, 2), (2, 3), (3, 0),
             (4, 5), (5, 6), (6, 7), (7, 4),
             (0, 4), (1, 5), (2, 6), (3, 7),
         ];
-        let box_stroke = Stroke::new(1.0, Color32::from_rgba_unmultiplied(110, 120, 138, 160));
+        let box_stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(110, 120, 138, 160));
         for (a, b) in edges {
             let (pa, _) = project(corners[a], state.yaw_deg, state.pitch_deg, center, scale);
             let (pb, _) = project(corners[b], state.yaw_deg, state.pitch_deg, center, scale);
@@ -393,9 +405,9 @@ pub fn render_cube_3d(
         // Axis labels
         let font = FontId::proportional(11.0);
         let label_col = Color32::from_rgb(60, 68, 82);
-        let (p_il, _) = project(Vec3::new(0.0, -0.58, 0.55), state.yaw_deg, state.pitch_deg, center, scale);
-        let (p_xl, _) = project(Vec3::new(0.58, 0.0, 0.55), state.yaw_deg, state.pitch_deg, center, scale);
-        let (p_tm, _) = project(Vec3::new(-0.48, -0.48, 0.0), state.yaw_deg, state.pitch_deg, center, scale);
+        let (p_il, _) = project(Vec3::new(0.0, -hy - 0.08, hz + 0.05), state.yaw_deg, state.pitch_deg, center, scale);
+        let (p_xl, _) = project(Vec3::new(hx + 0.08, 0.0, hz + 0.05), state.yaw_deg, state.pitch_deg, center, scale);
+        let (p_tm, _) = project(Vec3::new(-hx + 0.02, -hy + 0.02, 0.0), state.yaw_deg, state.pitch_deg, center, scale);
         painter.text(p_il, egui::Align2::CENTER_CENTER, format!("Inline ({})", vol.nx), font.clone(), label_col);
         painter.text(p_xl, egui::Align2::CENTER_CENTER, format!("Crossline ({})", vol.ny), font.clone(), label_col);
         painter.text(p_tm, egui::Align2::LEFT_CENTER, format!("Time ({:.0} ms)", vol.nz as f32 * vol.dt_ms), font, label_col);

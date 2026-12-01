@@ -37,6 +37,7 @@ pub struct SavedWindow {
     pub slice_step: usize,
     pub zoom_x: f32,
     pub zoom_y: f32,
+    pub true_aspect_ratio: bool,
     pub cmap: Colormap,
     pub show_wiggle: bool,
     pub show_color: bool,
@@ -245,7 +246,7 @@ impl AppConfig {
                 ));
                 for (wini, win) in ws.windows.iter().enumerate() {
                     out.push_str(&format!(
-                        "WIN|{}|{}|{}|{:.2}|{}|{}|{}|{}|{}|{}|{:.3}|{:.3}|{}|{}|{}|{}|{}|{}|{:.4}|{:.4}|{:.4}|{}|{}|{}|{}|{}|{}|{:.3}|{:.3}|{:.3}\n",
+                        "WIN|{}|{}|{}|{:.2}|{}|{}|{}|{}|{}|{}|{:.3}|{:.3}|{}|{}|{}|{}|{}|{}|{:.4}|{:.4}|{:.4}|{}|{}|{}|{}|{}|{}|{:.3}|{:.3}|{:.3}|{}\n",
                         wini,
                         if win.render_3d { 1 } else { 0 },
                         if win.show_subpanel { 1 } else { 0 },
@@ -276,6 +277,7 @@ impl AppConfig {
                         win.state_3d.cut_az_deg,
                         win.state_3d.cut_dip_deg,
                         win.state_3d.cut_offset,
+                        if win.true_aspect_ratio { 1 } else { 0 },
                     ));
                     for item in &win.items {
                         out.push_str(&format!(
@@ -390,6 +392,7 @@ impl AppConfig {
                         slice_step: parts[10].parse::<usize>().ok()?.clamp(1, 50),
                         zoom_x: parts[11].parse::<f32>().ok().filter(|v| v.is_finite())?.max(0.05),
                         zoom_y: parts[12].parse::<f32>().ok().filter(|v| v.is_finite())?.max(0.05),
+                        true_aspect_ratio: parts.get(31).map(|&p| p == "1").unwrap_or(false),
                         cmap: u8_to_cmap(parts[13].parse::<u8>().ok()?),
                         show_wiggle: parts[14] == "1",
                         show_color: parts[15] == "1",
@@ -466,6 +469,7 @@ mod tests {
             slice_step: 5,
             zoom_x: 1.5,
             zoom_y: 2.0,
+            true_aspect_ratio: true,
             cmap: Colormap::RedWhiteBlue,
             show_wiggle: false,
             show_color: true,
@@ -596,5 +600,6 @@ OBJ|legacy_data.sgy|1|1.0000|0|-1.0000|1.0000|0|200.00
         assert!((pwin.subpanel_w - 950.0).abs() < 0.1);
         assert!((pwin.zoom_x - 85.0).abs() < 0.01);
         assert!((pwin.zoom_y - 140.0).abs() < 0.01);
+        assert!(pwin.true_aspect_ratio);
     }
 }

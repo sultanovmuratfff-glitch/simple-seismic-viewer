@@ -599,6 +599,7 @@ impl GViewerApp {
                         slice_step: win.slice_step,
                         zoom_x: win.state_2d.zoom_x,
                         zoom_y: win.state_2d.zoom_y,
+                        true_aspect_ratio: win.state_2d.true_aspect_ratio,
                         cmap: win.cmap,
                         show_wiggle: win.state_2d.show_wiggle,
                         show_color: win.state_2d.show_color,
@@ -657,6 +658,7 @@ impl GViewerApp {
                 win.slice_step = swin.slice_step;
                 win.state_2d.zoom_x = swin.zoom_x;
                 win.state_2d.zoom_y = swin.zoom_y;
+                win.state_2d.true_aspect_ratio = swin.true_aspect_ratio;
                 win.cmap = swin.cmap;
                 win.state_2d.show_wiggle = swin.show_wiggle;
                 win.state_2d.show_color = swin.show_color;
@@ -1604,11 +1606,34 @@ impl GViewerApp {
                         win.render_3d = !win.render_3d;
                     }
 
-                    if !win.render_3d && ctrl_rect.width() > 380.0 {
-                        if ui.small_button("1:1").on_hover_text("Reset 2D stretch & pan").clicked() {
+                    if !win.render_3d && ctrl_rect.width() > 360.0 {
+                        if ui.small_button("Reset").on_hover_text("Reset 2D stretch & pan").clicked() {
                             win.state_2d.zoom_x = 1.0;
                             win.state_2d.zoom_y = 1.0;
                             win.state_2d.pan = Vec2::ZERO;
+                            stretch_changed = true;
+                        }
+                        let ar_btn = egui::Button::new(
+                            RichText::new("1:1")
+                                .strong()
+                                .size(10.0)
+                                .color(if win.state_2d.true_aspect_ratio { Color32::WHITE } else { pal.text_primary }),
+                        )
+                        .fill(if win.state_2d.true_aspect_ratio {
+                            Color32::from_rgb(0, 100, 190)
+                        } else {
+                            pal.btn_bg
+                        })
+                        .small();
+                        if ui
+                            .add(ar_btn)
+                            .on_hover_text("True Aspect Ratio (1:1)")
+                            .clicked()
+                        {
+                            win.state_2d.true_aspect_ratio = !win.state_2d.true_aspect_ratio;
+                            if win.state_2d.true_aspect_ratio {
+                                win.state_2d.zoom_y = win.state_2d.zoom_x;
+                            }
                             stretch_changed = true;
                         }
                         if ui
@@ -1616,6 +1641,9 @@ impl GViewerApp {
                             .on_hover_text("Vertical stretch (length)")
                             .changed()
                         {
+                            if win.state_2d.true_aspect_ratio {
+                                win.state_2d.zoom_x = win.state_2d.zoom_y;
+                            }
                             stretch_changed = true;
                         }
                         ui.label(RichText::new("H:").size(10.0).color(Color32::from_rgb(80, 90, 105)));
@@ -1624,9 +1652,32 @@ impl GViewerApp {
                             .on_hover_text("Horizontal stretch (width)")
                             .changed()
                         {
+                            if win.state_2d.true_aspect_ratio {
+                                win.state_2d.zoom_y = win.state_2d.zoom_x;
+                            }
                             stretch_changed = true;
                         }
                         ui.label(RichText::new("W:").size(10.0).color(Color32::from_rgb(80, 90, 105)));
+                    } else if win.render_3d && ctrl_rect.width() > 360.0 {
+                        let ar_btn = egui::Button::new(
+                            RichText::new("1:1")
+                                .strong()
+                                .size(10.0)
+                                .color(if win.state_2d.true_aspect_ratio { Color32::WHITE } else { pal.text_primary }),
+                        )
+                        .fill(if win.state_2d.true_aspect_ratio {
+                            Color32::from_rgb(0, 100, 190)
+                        } else {
+                            pal.btn_bg
+                        })
+                        .small();
+                        if ui
+                            .add(ar_btn)
+                            .on_hover_text("True Aspect Ratio (1:1) 3D bounding box")
+                            .clicked()
+                        {
+                            win.state_2d.true_aspect_ratio = !win.state_2d.true_aspect_ratio;
+                        }
                     }
 
                     // Per-window slice controls
@@ -1858,6 +1909,16 @@ impl GViewerApp {
                         ui.label(RichText::new("Operations").strong().size(11.0).color(pal.text_primary));
                         ui.separator();
                         let mut op_changed = false;
+                        if ui
+                            .checkbox(&mut win.state_2d.true_aspect_ratio, "True Aspect (1:1)")
+                            .on_hover_text("Preserve 1:1 aspect ratio")
+                            .changed()
+                        {
+                            if win.state_2d.true_aspect_ratio {
+                                win.state_2d.zoom_y = win.state_2d.zoom_x;
+                            }
+                            op_changed = true;
+                        }
                         if ui.checkbox(&mut win.state_2d.show_timelines, "Timelines").changed() {
                             op_changed = true;
                         }
@@ -2031,6 +2092,7 @@ impl GViewerApp {
                             win.slice_axis,
                             w_item.cmap,
                             w_item.reversed_polarity,
+                            win.state_2d.true_aspect_ratio,
                             w_item.gain,
                             w_item.custom_clip,
                             w_item.clip_min,

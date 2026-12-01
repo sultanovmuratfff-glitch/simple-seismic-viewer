@@ -53,6 +53,7 @@ pub struct Seismic2DState {
     pub zoom_x: f32,
     pub zoom_y: f32,
     pub pan: Vec2,
+    pub true_aspect_ratio: bool,
     pub show_color: bool,
     pub show_wiggle: bool,
     pub show_timelines: bool,
@@ -75,6 +76,7 @@ impl Default for Seismic2DState {
             zoom_x: 1.0,
             zoom_y: 1.0,
             pan: Vec2::ZERO,
+            true_aspect_ratio: false,
             show_color: true,
             show_wiggle: false,
             show_timelines: false,
@@ -103,6 +105,30 @@ impl Seismic2DState {
     pub fn invalidate_texture(&mut self) {
         self.tex_key = self.tex_key.wrapping_add(1);
     }
+}
+
+/// Compute un-zoomed base offset and size inside `plot_rect`.
+/// When `true_aspect_ratio` is enabled, fits `cols / rows` centered inside `plot_rect`.
+pub fn compute_content_base_rect(
+    plot_rect: Rect,
+    cols: usize,
+    rows: usize,
+    true_aspect_ratio: bool,
+) -> (Vec2, Vec2) {
+    let avail_w = plot_rect.width().max(1.0);
+    let avail_h = plot_rect.height().max(1.0);
+    if !true_aspect_ratio {
+        return (Vec2::ZERO, Vec2::new(avail_w, avail_h));
+    }
+    let aspect = ((cols.max(1) as f32) / (rows.max(1) as f32)).clamp(0.01, 100.0);
+    let plot_aspect = avail_w / avail_h;
+    let (w, h) = if plot_aspect > aspect {
+        (avail_h * aspect, avail_h)
+    } else {
+        (avail_w, avail_w / aspect)
+    };
+    let off = Vec2::new(0.5 * (avail_w - w), 0.5 * (avail_h - h));
+    (off, Vec2::new(w, h))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -172,29 +198,42 @@ pub fn render_seismic_2d(
         state.tex_key = desired_key;
     }
 
+    let (base_offset, base_size) = compute_content_base_rect(
+        plot_rect,
+        slice.cols,
+        slice.rows,
+        state.true_aspect_ratio,
+    );
+    if state.true_aspect_ratio && (state.zoom_x - state.zoom_y).abs() > 1e-4 {
+        state.zoom_y = state.zoom_x;
+    }
+
     // Handle interaction (zoom, pan, ruler, trace selection)
     let mut view_changed = false;
     let resp = ui.interact(plot_rect, ui.id().with(("seismic_2d_plot", pane_id)), egui::Sense::click_and_drag());
     if state.ruler_active {
         if resp.drag_started() || resp.clicked() {
             if let Some(pos) = resp.interact_pointer_pos() {
-                let u = ((pos.x - plot_rect.left() - state.pan.x) / (plot_rect.width() * state.zoom_x)).clamp(0.0, 1.0);
-                let v = ((pos.y - plot_rect.top() - state.pan.y) / (plot_rect.height() * state.zoom_y)).clamp(0.0, 1.0);
+                let org = plot_rect.min + base_offset + state.pan;
+                let u = ((pos.x - org.x) / (base_size.x * state.zoom_x).max(1.0)).clamp(0.0, 1.0);
+                let v = ((pos.y - org.y) / (base_size.y * state.zoom_y).max(1.0)).clamp(0.0, 1.0);
                 let pt = (u * slice.cols.saturating_sub(1) as f32, v * slice.rows.saturating_sub(1) as f32);
                 state.ruler_start = Some(pt);
                 state.ruler_end = Some(pt);
             }
         } else if resp.dragged() {
             if let Some(pos) = resp.interact_pointer_pos() {
-                let u = ((pos.x - plot_rect.left() - state.pan.x) / (plot_rect.width() * state.zoom_x)).clamp(0.0, 1.0);
-                let v = ((pos.y - plot_rect.top() - state.pan.y) / (plot_rect.height() * state.zoom_y)).clamp(0.0, 1.0);
+                let org = plot_rect.min + base_offset + state.pan;
+                let u = ((pos.x - org.x) / (base_size.x * state.zoom_x).max(1.0)).clamp(0.0, 1.0);
+                let v = ((pos.y - org.y) / (base_size.y * state.zoom_y).max(1.0)).clamp(0.0, 1.0);
                 state.ruler_end = Some((u * slice.cols.saturating_sub(1) as f32, v * slice.rows.saturating_sub(1) as f32));
             }
         }
     } else {
         if resp.clicked() {
             if let Some(pos) = resp.interact_pointer_pos() {
-                let u = ((pos.x - plot_rect.left() - state.pan.x) / (plot_rect.width() * state.zoom_x)).clamp(0.0, 1.0);
+                let org = plot_rect.min + base_offset + state.pan;
+                let u = ((pos.x - org.x) / (base_size.x * state.zoom_x).max(1.0)).clamp(0.0, 1.0);
                 let col = ((u * slice.cols.saturating_sub(1) as f32).round() as usize).min(slice.cols.saturating_sub(1));
                 if state.selected_col == Some(col) {
                     state.selected_col = None;
@@ -213,11 +252,15 @@ pub fn render_seismic_2d(
         let (scroll, zoom_d, mods) = ui.input(|i| (i.raw_scroll_delta, i.zoom_delta(), i.modifiers));
         if (zoom_d - 1.0).abs() > 0.001 {
             if let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) {
-                let rel = pointer - plot_rect.min - state.pan;
+                let rel = pointer - (plot_rect.min + base_offset) - state.pan;
                 let old_zx = state.zoom_x;
                 let old_zy = state.zoom_y;
                 state.zoom_x = (state.zoom_x * zoom_d).clamp(0.05, 1000.0);
-                state.zoom_y = (state.zoom_y * zoom_d).clamp(0.05, 1000.0);
+                state.zoom_y = if state.true_aspect_ratio {
+                    state.zoom_x
+                } else {
+                    (state.zoom_y * zoom_d).clamp(0.05, 1000.0)
+                };
                 state.pan.x -= rel.x * (state.zoom_x / old_zx - 1.0);
                 state.pan.y -= rel.y * (state.zoom_y / old_zy - 1.0);
                 view_changed = true;
@@ -227,19 +270,29 @@ pub fn render_seismic_2d(
             if mods.shift {
                 let d = scroll.y + scroll.x;
                 if let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) {
-                    let rel_x = pointer.x - plot_rect.left() - state.pan.x;
+                    let rel = pointer - (plot_rect.min + base_offset) - state.pan;
                     let old_zx = state.zoom_x;
+                    let old_zy = state.zoom_y;
                     state.zoom_x = (state.zoom_x * (1.0 + d * 0.003)).clamp(0.05, 1000.0);
-                    state.pan.x -= rel_x * (state.zoom_x / old_zx - 1.0);
+                    state.pan.x -= rel.x * (state.zoom_x / old_zx - 1.0);
+                    if state.true_aspect_ratio {
+                        state.zoom_y = state.zoom_x;
+                        state.pan.y -= rel.y * (state.zoom_y / old_zy - 1.0);
+                    }
                     view_changed = true;
                 }
             } else if mods.alt || mods.command {
                 let d = scroll.y + scroll.x;
                 if let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) {
-                    let rel_y = pointer.y - plot_rect.top() - state.pan.y;
+                    let rel = pointer - (plot_rect.min + base_offset) - state.pan;
+                    let old_zx = state.zoom_x;
                     let old_zy = state.zoom_y;
                     state.zoom_y = (state.zoom_y * (1.0 + d * 0.003)).clamp(0.05, 1000.0);
-                    state.pan.y -= rel_y * (state.zoom_y / old_zy - 1.0);
+                    state.pan.y -= rel.y * (state.zoom_y / old_zy - 1.0);
+                    if state.true_aspect_ratio {
+                        state.zoom_x = state.zoom_y;
+                        state.pan.x -= rel.x * (state.zoom_x / old_zx - 1.0);
+                    }
                     view_changed = true;
                 }
             } else {
@@ -258,6 +311,9 @@ pub fn render_seismic_2d(
         let dx = top_axis_resp.drag_delta().x;
         if dx.abs() > 0.0 {
             state.zoom_x = (state.zoom_x * (1.0 + dx * 0.006)).clamp(0.05, 1000.0);
+            if state.true_aspect_ratio {
+                state.zoom_y = state.zoom_x;
+            }
             view_changed = true;
         }
     }
@@ -269,13 +325,16 @@ pub fn render_seismic_2d(
         let dy = left_axis_resp.drag_delta().y;
         if dy.abs() > 0.0 {
             state.zoom_y = (state.zoom_y * (1.0 + dy * 0.006)).clamp(0.05, 1000.0);
+            if state.true_aspect_ratio {
+                state.zoom_x = state.zoom_y;
+            }
             view_changed = true;
         }
     }
 
     let content_rect = Rect::from_min_size(
-        plot_rect.min + state.pan,
-        Vec2::new(plot_rect.width() * state.zoom_x, plot_rect.height() * state.zoom_y),
+        plot_rect.min + base_offset + state.pan,
+        Vec2::new(base_size.x * state.zoom_x, base_size.y * state.zoom_y),
     );
 
     // Draw seismic color image
@@ -622,4 +681,37 @@ pub fn render_seismic_2d(
     );
     plot_painter.galley(pill_rect.min + Vec2::new(7.0, 3.0), pill_galley, Color32::from_rgb(55, 62, 74));
     view_changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compute_base_rect_stretched_fills_plot() {
+        let plot = Rect::from_min_size(Pos2::new(50.0, 20.0), Vec2::new(800.0, 400.0));
+        let (off, sz) = compute_content_base_rect(plot, 100, 200, false);
+        assert_eq!(off, Vec2::ZERO);
+        assert_eq!(sz, Vec2::new(800.0, 400.0));
+    }
+
+    #[test]
+    fn compute_base_rect_true_aspect_wide_section() {
+        let plot = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 400.0));
+        let (off, sz) = compute_content_base_rect(plot, 200, 100, true);
+        assert!((sz.x - 400.0).abs() < 1e-3);
+        assert!((sz.y - 200.0).abs() < 1e-3);
+        assert!((off.x - 0.0).abs() < 1e-3);
+        assert!((off.y - 100.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn compute_base_rect_true_aspect_tall_section() {
+        let plot = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 400.0));
+        let (off, sz) = compute_content_base_rect(plot, 100, 200, true);
+        assert!((sz.x - 200.0).abs() < 1e-3);
+        assert!((sz.y - 400.0).abs() < 1e-3);
+        assert!((off.x - 100.0).abs() < 1e-3);
+        assert!((off.y - 0.0).abs() < 1e-3);
+    }
 }
