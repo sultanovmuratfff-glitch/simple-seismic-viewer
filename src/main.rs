@@ -1612,7 +1612,7 @@ impl GViewerApp {
                             stretch_changed = true;
                         }
                         if ui
-                            .add(egui::DragValue::new(&mut win.state_2d.zoom_y).speed(0.05).range(0.2..=20.0).suffix("x"))
+                            .add(egui::DragValue::new(&mut win.state_2d.zoom_y).speed(0.05).range(0.05..=1000.0).suffix("x"))
                             .on_hover_text("Vertical stretch (length)")
                             .changed()
                         {
@@ -1620,7 +1620,7 @@ impl GViewerApp {
                         }
                         ui.label(RichText::new("H:").size(10.0).color(Color32::from_rgb(80, 90, 105)));
                         if ui
-                            .add(egui::DragValue::new(&mut win.state_2d.zoom_x).speed(0.05).range(0.2..=20.0).suffix("x"))
+                            .add(egui::DragValue::new(&mut win.state_2d.zoom_x).speed(0.05).range(0.05..=1000.0).suffix("x"))
                             .on_hover_text("Horizontal stretch (width)")
                             .changed()
                         {
@@ -1711,9 +1711,9 @@ impl GViewerApp {
         }
 
         // Per-window "Objects" sub-panel on the left of the window (resizable!)
-        let max_sub_w = (body_r.width() - 120.0).max(90.0);
-        let sub_w = if win.show_subpanel && body_r.width() > 210.0 {
-            win.subpanel_w.clamp(90.0, max_sub_w)
+        let max_sub_w = (body_r.width() - 80.0).max(80.0);
+        let sub_w = if win.show_subpanel && body_r.width() > 160.0 {
+            win.subpanel_w.clamp(80.0, max_sub_w)
         } else {
             0.0
         };
@@ -1728,7 +1728,7 @@ impl GViewerApp {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
             }
             if div_resp.dragged() {
-                win.subpanel_w = (win.subpanel_w + div_resp.drag_delta().x).clamp(90.0, max_sub_w);
+                win.subpanel_w = (win.subpanel_w + div_resp.drag_delta().x).clamp(80.0, max_sub_w);
             }
             ui.painter().rect_filled(
                 div_r,
@@ -2344,7 +2344,7 @@ impl eframe::App for GViewerApp {
         if self.show_sidebar {
             egui::SidePanel::left("objects_panel")
                 .default_width(self.sidebar_width)
-                .width_range(140.0..=520.0)
+                .width_range(100.0..=10_000.0)
                 .resizable(true)
                 .frame(
                     egui::Frame::none()
@@ -2353,7 +2353,7 @@ impl eframe::App for GViewerApp {
                         .inner_margin(egui::Margin::same(8.0)),
                 )
                 .show(ctx, |ui| {
-                    self.sidebar_width = (ui.available_width() + 16.0).clamp(140.0, 520.0);
+                    self.sidebar_width = (ui.available_width() + 16.0).max(100.0);
                     egui::Frame::none()
                         .fill(pal.canvas_bg)
                         .stroke(Stroke::new(1.0_f32, pal.border))
@@ -2463,7 +2463,7 @@ impl eframe::App for GViewerApp {
             let mut open = self.show_diff_window;
             egui::Window::new("Tools — Difference / Per-Trace Norm")
                 .open(&mut open)
-                .resizable(false)
+                .resizable(true)
                 .show(ctx, |ui| {
                     if self.proc_volumes.len() < 2 {
                         ui.label("Load at least 2 SEG-Y files to compute a difference or norm.");
@@ -2603,10 +2603,22 @@ impl eframe::App for GViewerApp {
                             let ws = &mut self.workspaces[ws_idx];
                             ws.ensure_grid(&mut next_win_id);
 
+                            let full_avail = ui.available_rect_before_wrap();
+                            let rows = ws.rows.max(1);
+                            let cols = ws.cols.max(1);
+                            let gap = 6.0_f32;
+                            let avail_w = full_avail.width();
+                            let avail_h = (full_avail.height() - 26.0).max(160.0);
+                            let base_col_w = ((avail_w - gap * cols as f32) / cols as f32).max(200.0);
+                            let base_row_h = ((avail_h - gap * rows as f32) / rows as f32).max(160.0);
+                            let active_wi = ws.windows.iter().position(|w| w.id == self.active_win_id).unwrap_or(0);
+                            let active_r = (active_wi / cols).min(rows - 1);
+                            let active_c = (active_wi % cols).min(cols - 1);
+
                             // Workspace N x M layout bar
                             let top_bar_r = Rect::from_min_size(
-                                ui.available_rect_before_wrap().min,
-                                Vec2::new(ui.available_width(), 26.0),
+                                full_avail.min,
+                                Vec2::new(full_avail.width(), 26.0),
                             );
                             ui.painter().rect_filled(top_bar_r, 0.0, pal.win_hdr_bg);
                             ui.painter().line_segment(
@@ -2627,149 +2639,173 @@ impl eframe::App for GViewerApp {
                                     if ui.add(egui::DragValue::new(&mut ws.cols).range(1..=20).speed(0.1)).on_hover_text("Columns (M)").changed() {
                                         ws.ensure_grid(&mut next_win_id);
                                     }
+
+                                    let cur_c = active_c.min(ws.col_weights.len().saturating_sub(1));
+                                    let cur_r = active_r.min(ws.row_weights.len().saturating_sub(1));
+                                    let mut cur_w_px = (base_col_w * ws.col_weights[cur_c]).max(80.0);
+                                    let mut cur_h_px = (base_row_h * ws.row_weights[cur_r]).max(80.0);
+                                    ui.separator();
+                                    ui.label(RichText::new("Win:").size(11.0).color(pal.text_muted));
+                                    if ui
+                                        .add(egui::DragValue::new(&mut cur_w_px).speed(6.0).range(80.0..=f32::INFINITY).suffix(" px"))
+                                        .on_hover_text("Active window column width (unbounded)")
+                                        .changed()
+                                    {
+                                        ws.col_weights[cur_c] = (cur_w_px / base_col_w).max(80.0 / base_col_w);
+                                    }
+                                    ui.label(RichText::new("×").size(11.0).color(pal.text_muted));
+                                    if ui
+                                        .add(egui::DragValue::new(&mut cur_h_px).speed(6.0).range(80.0..=f32::INFINITY).suffix(" px"))
+                                        .on_hover_text("Active window row height (unbounded)")
+                                        .changed()
+                                    {
+                                        ws.row_weights[cur_r] = (cur_h_px / base_row_h).max(80.0 / base_row_h);
+                                    }
+                                    if ui.small_button("Fit").on_hover_text("Reset all window sizes to fit workspace").clicked() {
+                                        ws.col_weights.fill(1.0);
+                                        ws.row_weights.fill(1.0);
+                                    }
                                 });
                             });
                             ui.advance_cursor_after_rect(top_bar_r);
 
-                            let avail = ui.available_rect_before_wrap();
-                            let rows = ws.rows.max(1);
-                            let cols = ws.cols.max(1);
-                            if rows == 1 && cols == 1 {
-                                let mut dummy_close = false;
-                                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(avail), |ui| {
-                                    Self::render_viewport_window(
-                                        ui,
-                                        &mut ws.windows[0],
-                                        &self.proc_volumes,
-                                        &mut self.active_win_id,
-                                        self.cmap,
-                                        self.clip_pct,
-                                        pal,
-                                        false,
-                                        &mut dummy_close,
-                                        &mut trace_windows,
-                                        &mut sync_2d_src,
-                                        &mut sync_3d_src,
-                                        &mut link_slice_src,
-                                        &mut self.confirm_remove_win_obj,
-                                        &dropped_os_files,
-                                        &mut os_drop_target_win,
-                                    );
-                                });
-                            } else {
-                                let gap = 5.0_f32;
-                                let sum_cw: f32 = ws.col_weights.iter().sum::<f32>().max(0.1);
-                                let sum_rh: f32 = ws.row_weights.iter().sum::<f32>().max(0.1);
-                                let base_w = (avail.width() - gap * (cols as f32 - 1.0)).max(cols as f32 * 380.0);
-                                let base_h = (avail.height() - gap * (rows as f32 - 1.0)).max(rows as f32 * 280.0);
-                                let col_ws: Vec<f32> = ws.col_weights.iter().map(|w| (base_w * (w / sum_cw)).max(220.0)).collect();
-                                let row_hs: Vec<f32> = ws.row_weights.iter().map(|h| (base_h * (h / sum_rh)).max(180.0)).collect();
-                                let total_w: f32 = col_ws.iter().sum::<f32>() + (cols as f32 - 1.0) * gap;
-                                let total_h: f32 = row_hs.iter().sum::<f32>() + (rows as f32 - 1.0) * gap;
+                            let col_ws: Vec<f32> = ws.col_weights.iter().map(|&w| (base_col_w * w).max(80.0)).collect();
+                            let row_hs: Vec<f32> = ws.row_weights.iter().map(|&h| (base_row_h * h).max(80.0)).collect();
+                            let total_w: f32 = col_ws.iter().sum::<f32>() + cols as f32 * gap;
+                            let total_h: f32 = row_hs.iter().sum::<f32>() + rows as f32 * gap;
 
-                                egui::ScrollArea::both()
-                                    .id_salt(("ws_grid_scroll", ws_idx))
-                                    .show(ui, |ui| {
-                                        let (grid_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, total_h), egui::Sense::hover());
+                            egui::ScrollArea::both()
+                                .id_salt(("ws_grid_scroll", ws_idx))
+                                .show(ui, |ui| {
+                                    let (grid_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, total_h), egui::Sense::hover());
 
-                                        // Compute column x-offsets and row y-offsets
-                                        let mut col_xs = Vec::with_capacity(cols);
-                                        let mut cx = grid_rect.left();
+                                    // Compute column x-offsets and row y-offsets
+                                    let mut col_xs = Vec::with_capacity(cols);
+                                    let mut cx = grid_rect.left();
+                                    for c_idx in 0..cols {
+                                        col_xs.push(cx);
+                                        cx += col_ws[c_idx] + gap;
+                                    }
+                                    let mut row_ys = Vec::with_capacity(rows);
+                                    let mut ry = grid_rect.top();
+                                    for r_idx in 0..rows {
+                                        row_ys.push(ry);
+                                        ry += row_hs[r_idx] + gap;
+                                    }
+
+                                    // Render windows in N x M grid
+                                    for r_idx in 0..rows {
                                         for c_idx in 0..cols {
-                                            col_xs.push(cx);
-                                            cx += col_ws[c_idx] + gap;
-                                        }
-                                        let mut row_ys = Vec::with_capacity(rows);
-                                        let mut ry = grid_rect.top();
-                                        for r_idx in 0..rows {
-                                            row_ys.push(ry);
-                                            ry += row_hs[r_idx] + gap;
-                                        }
-
-                                        // Render windows in N x M grid
-                                        for r_idx in 0..rows {
-                                            for c_idx in 0..cols {
-                                                let wi = r_idx * cols + c_idx;
-                                                if wi >= ws.windows.len() {
-                                                    continue;
-                                                }
-                                                let cell_r = Rect::from_min_size(
-                                                    Pos2::new(col_xs[c_idx], row_ys[r_idx]),
-                                                    Vec2::new(col_ws[c_idx], row_hs[r_idx]),
+                                            let wi = r_idx * cols + c_idx;
+                                            if wi >= ws.windows.len() {
+                                                continue;
+                                            }
+                                            let cell_r = Rect::from_min_size(
+                                                Pos2::new(col_xs[c_idx], row_ys[r_idx]),
+                                                Vec2::new(col_ws[c_idx], row_hs[r_idx]),
+                                            );
+                                            let mut dummy_close = false;
+                                            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(cell_r), |ui| {
+                                                Self::render_viewport_window(
+                                                    ui,
+                                                    &mut ws.windows[wi],
+                                                    &self.proc_volumes,
+                                                    &mut self.active_win_id,
+                                                    self.cmap,
+                                                    self.clip_pct,
+                                                    pal,
+                                                    false,
+                                                    &mut dummy_close,
+                                                    &mut trace_windows,
+                                                    &mut sync_2d_src,
+                                                    &mut sync_3d_src,
+                                                    &mut link_slice_src,
+                                                    &mut self.confirm_remove_win_obj,
+                                                    &dropped_os_files,
+                                                    &mut os_drop_target_win,
                                                 );
-                                                let mut dummy_close = false;
-                                                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(cell_r), |ui| {
-                                                    Self::render_viewport_window(
-                                                        ui,
-                                                        &mut ws.windows[wi],
-                                                        &self.proc_volumes,
-                                                        &mut self.active_win_id,
-                                                        self.cmap,
-                                                        self.clip_pct,
-                                                        pal,
-                                                        false,
-                                                        &mut dummy_close,
-                                                        &mut trace_windows,
-                                                        &mut sync_2d_src,
-                                                        &mut sync_3d_src,
-                                                        &mut link_slice_src,
-                                                        &mut self.confirm_remove_win_obj,
-                                                        &dropped_os_files,
-                                                        &mut os_drop_target_win,
-                                                    );
-                                                });
-                                            }
+                                            });
                                         }
+                                    }
 
-                                        // Draggable vertical splitters between columns
-                                        for c_idx in 0..cols.saturating_sub(1) {
-                                            let sx = col_xs[c_idx] + col_ws[c_idx];
-                                            let s_rect = Rect::from_min_size(Pos2::new(sx, grid_rect.top()), Vec2::new(gap, total_h));
-                                            let s_resp = ui.interact(s_rect, ui.id().with(("ws_col_div", ws_idx, c_idx)), egui::Sense::drag());
-                                            if s_resp.hovered() || s_resp.dragged() {
-                                                ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                                    // Draggable vertical resize handles for all columns (including 1x1 and rightmost edge)
+                                    let min_col_factor = 80.0 / base_col_w;
+                                    for c_idx in 0..cols {
+                                        let sx = col_xs[c_idx] + col_ws[c_idx];
+                                        let s_rect = Rect::from_min_size(Pos2::new(sx, grid_rect.top()), Vec2::new(gap, total_h));
+                                        let s_resp = ui.interact(s_rect, ui.id().with(("ws_col_div", ws_idx, c_idx)), egui::Sense::drag());
+                                        if s_resp.hovered() || s_resp.dragged() {
+                                            ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                                        }
+                                        if s_resp.dragged() {
+                                            let dx = s_resp.drag_delta().x;
+                                            ws.col_weights[c_idx] = (ws.col_weights[c_idx] + dx / base_col_w).max(min_col_factor);
+                                        }
+                                        ui.painter().rect_filled(
+                                            s_rect,
+                                            0.0,
+                                            if s_resp.hovered() || s_resp.dragged() { pal.active_bg } else { pal.border },
+                                        );
+                                    }
+
+                                    // Draggable horizontal resize handles for all rows (including 1x1 and bottom edge)
+                                    let min_row_factor = 80.0 / base_row_h;
+                                    for r_idx in 0..rows {
+                                        let sy = row_ys[r_idx] + row_hs[r_idx];
+                                        let s_rect = Rect::from_min_size(Pos2::new(grid_rect.left(), sy), Vec2::new(total_w, gap));
+                                        let s_resp = ui.interact(s_rect, ui.id().with(("ws_row_div", ws_idx, r_idx)), egui::Sense::drag());
+                                        if s_resp.hovered() || s_resp.dragged() {
+                                            ctx.set_cursor_icon(egui::CursorIcon::ResizeVertical);
+                                        }
+                                        if s_resp.dragged() {
+                                            let dy = s_resp.drag_delta().y;
+                                            ws.row_weights[r_idx] = (ws.row_weights[r_idx] + dy / base_row_h).max(min_row_factor);
+                                        }
+                                        ui.painter().rect_filled(
+                                            s_rect,
+                                            0.0,
+                                            if s_resp.hovered() || s_resp.dragged() { pal.active_bg } else { pal.border },
+                                        );
+                                    }
+
+                                    // Draggable bottom-right corner grip on every cell (unbounded W & H resize)
+                                    for r_idx in 0..rows {
+                                        for c_idx in 0..cols {
+                                            let gx = col_xs[c_idx] + col_ws[c_idx] - 4.0;
+                                            let gy = row_ys[r_idx] + row_hs[r_idx] - 4.0;
+                                            let g_rect = Rect::from_min_size(Pos2::new(gx, gy), Vec2::splat(12.0));
+                                            let g_resp = ui.interact(
+                                                g_rect,
+                                                ui.id().with(("ws_corner_div", ws_idx, r_idx, c_idx)),
+                                                egui::Sense::drag(),
+                                            );
+                                            if g_resp.hovered() || g_resp.dragged() {
+                                                ctx.set_cursor_icon(egui::CursorIcon::ResizeNwSe);
                                             }
-                                            if s_resp.dragged() {
-                                                let dx = s_resp.drag_delta().x;
-                                                let dw = dx * sum_cw / base_w.max(1.0);
-                                                let total_pair = ws.col_weights[c_idx] + ws.col_weights[c_idx + 1];
-                                                let min_w = (total_pair * 0.15).max(0.15);
-                                                let new_l = (ws.col_weights[c_idx] + dw).clamp(min_w, total_pair - min_w);
-                                                ws.col_weights[c_idx] = new_l;
-                                                ws.col_weights[c_idx + 1] = total_pair - new_l;
+                                            if g_resp.dragged() {
+                                                let d = g_resp.drag_delta();
+                                                ws.col_weights[c_idx] =
+                                                    (ws.col_weights[c_idx] + d.x / base_col_w).max(min_col_factor);
+                                                ws.row_weights[r_idx] =
+                                                    (ws.row_weights[r_idx] + d.y / base_row_h).max(min_row_factor);
                                             }
-                                            ui.painter().rect_filled(
-                                                s_rect,
-                                                0.0,
-                                                if s_resp.hovered() || s_resp.dragged() { pal.active_bg } else { pal.border },
+                                            let grip_col = if g_resp.hovered() || g_resp.dragged() {
+                                                pal.active_fg
+                                            } else {
+                                                pal.text_muted
+                                            };
+                                            let br = Pos2::new(col_xs[c_idx] + col_ws[c_idx], row_ys[r_idx] + row_hs[r_idx]);
+                                            ui.painter().line_segment(
+                                                [Pos2::new(br.x - 7.0, br.y - 1.0), Pos2::new(br.x - 1.0, br.y - 7.0)],
+                                                Stroke::new(1.2_f32, grip_col),
+                                            );
+                                            ui.painter().line_segment(
+                                                [Pos2::new(br.x - 4.0, br.y - 1.0), Pos2::new(br.x - 1.0, br.y - 4.0)],
+                                                Stroke::new(1.2_f32, grip_col),
                                             );
                                         }
-
-                                        // Draggable horizontal splitters between rows
-                                        for r_idx in 0..rows.saturating_sub(1) {
-                                            let sy = row_ys[r_idx] + row_hs[r_idx];
-                                            let s_rect = Rect::from_min_size(Pos2::new(grid_rect.left(), sy), Vec2::new(total_w, gap));
-                                            let s_resp = ui.interact(s_rect, ui.id().with(("ws_row_div", ws_idx, r_idx)), egui::Sense::drag());
-                                            if s_resp.hovered() || s_resp.dragged() {
-                                                ctx.set_cursor_icon(egui::CursorIcon::ResizeVertical);
-                                            }
-                                            if s_resp.dragged() {
-                                                let dy = s_resp.drag_delta().y;
-                                                let dh = dy * sum_rh / base_h.max(1.0);
-                                                let total_pair = ws.row_weights[r_idx] + ws.row_weights[r_idx + 1];
-                                                let min_h = (total_pair * 0.15).max(0.15);
-                                                let new_t = (ws.row_weights[r_idx] + dh).clamp(min_h, total_pair - min_h);
-                                                ws.row_weights[r_idx] = new_t;
-                                                ws.row_weights[r_idx + 1] = total_pair - new_t;
-                                            }
-                                            ui.painter().rect_filled(
-                                                s_rect,
-                                                0.0,
-                                                if s_resp.hovered() || s_resp.dragged() { pal.active_bg } else { pal.border },
-                                            );
-                                        }
-                                    });
-                            }
+                                    }
+                                });
                         }
                         self.next_win_id = next_win_id;
                     }
@@ -2788,7 +2824,7 @@ impl eframe::App for GViewerApp {
                     w.state_2d.zoom_x = zx;
                     w.state_2d.zoom_y = zy;
                     w.state_2d.pan = pan;
-                    w.state_3d.zoom = (zx * 1.15).clamp(0.45, 4.0);
+                    w.state_3d.zoom = (zx * 1.15).clamp(0.1, 50.0);
                 }
             }
         }
@@ -2799,7 +2835,7 @@ impl eframe::App for GViewerApp {
                     w.state_3d.pitch_deg = pitch;
                     w.state_3d.zoom = zoom;
                     w.state_3d.pan = pan;
-                    let z = (zoom / 1.15).clamp(0.4, 16.0);
+                    let z = (zoom / 1.15).clamp(0.05, 1000.0);
                     w.state_2d.zoom_x = z;
                     w.state_2d.zoom_y = z;
                 }
@@ -2916,6 +2952,8 @@ fn main() -> eframe::Result<()> {
     let is_shot = screenshot_path.is_some();
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1440.0, 900.0])
+        .with_resizable(true)
+        .with_min_inner_size([320.0, 240.0])
         .with_drag_and_drop(true)
         .with_title("ViscopuppyViewer");
 

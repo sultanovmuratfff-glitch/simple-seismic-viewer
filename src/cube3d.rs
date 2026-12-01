@@ -135,7 +135,7 @@ pub fn render_cube_3d(
     if response.hovered() {
         let (scroll, zoom_d, mods) = ui.input(|i| (i.raw_scroll_delta, i.zoom_delta(), i.modifiers));
         if (zoom_d - 1.0).abs() > 0.001 {
-            state.zoom = (state.zoom * zoom_d).clamp(0.45, 4.0);
+            state.zoom = (state.zoom * zoom_d).clamp(0.1, 50.0);
             view_changed = true;
         }
         if scroll != Vec2::ZERO {

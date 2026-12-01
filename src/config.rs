@@ -188,7 +188,8 @@ fn parse_floats(s: &str, count: usize) -> Vec<f32> {
     let mut out: Vec<f32> = s
         .split(',')
         .filter_map(|p| p.parse::<f32>().ok())
-        .map(|v| v.clamp(0.1, 10.0))
+        .filter(|v| v.is_finite())
+        .map(|v| v.max(0.05))
         .collect();
     out.resize(count, 1.0);
     out
@@ -317,7 +318,11 @@ impl AppConfig {
                 }
                 Some("SIDEBAR") if parts.len() >= 3 => {
                     cfg.show_sidebar = parts[1] == "1";
-                    cfg.sidebar_width = parts[2].parse::<f32>().ok()?.clamp(140.0, 520.0);
+                    let sw = parts[2].parse::<f32>().ok()?;
+                    if !sw.is_finite() {
+                        return None;
+                    }
+                    cfg.sidebar_width = sw.max(100.0);
                 }
                 Some("LAST_FOLDER") if parts.len() >= 2 => {
                     let f = unescape_field(parts[1]);
@@ -376,15 +381,15 @@ impl AppConfig {
                     ws.windows.push(SavedWindow {
                         render_3d: parts[2] == "1",
                         show_subpanel: parts[3] == "1",
-                        subpanel_w: parts[4].parse::<f32>().ok()?.clamp(90.0, 600.0),
+                        subpanel_w: parts[4].parse::<f32>().ok().filter(|v| v.is_finite())?.max(80.0),
                         linked: parts[5] == "1",
                         slice_axis: u8_to_axis(parts[6].parse::<u8>().ok()?),
                         inline_idx: parts[7].parse::<usize>().ok()?,
                         xline_idx: parts[8].parse::<usize>().ok()?,
                         time_idx: parts[9].parse::<usize>().ok()?,
                         slice_step: parts[10].parse::<usize>().ok()?.clamp(1, 50),
-                        zoom_x: parts[11].parse::<f32>().ok()?.clamp(0.1, 20.0),
-                        zoom_y: parts[12].parse::<f32>().ok()?.clamp(0.1, 20.0),
+                        zoom_x: parts[11].parse::<f32>().ok().filter(|v| v.is_finite())?.max(0.05),
+                        zoom_y: parts[12].parse::<f32>().ok().filter(|v| v.is_finite())?.max(0.05),
                         cmap: u8_to_cmap(parts[13].parse::<u8>().ok()?),
                         show_wiggle: parts[14] == "1",
                         show_color: parts[15] == "1",
@@ -556,5 +561,40 @@ OBJ|legacy_data.sgy|1|1.0000|0|-1.0000|1.0000|0|200.00
         assert!(item.show_wiggle);
         assert!(!item.show_color);
         assert!(item.reversed_polarity);
+    }
+
+    #[test]
+    fn unbounded_weights_and_dimensions_survive_round_trip() {
+        let mut cfg = AppConfig::default();
+        cfg.sidebar_width = 1400.0;
+        let mut win = sample_window(vec![]);
+        win.subpanel_w = 950.0;
+        win.zoom_x = 85.0;
+        win.zoom_y = 140.0;
+        cfg.folders.insert(
+            "/tmp/huge".to_string(),
+            FolderConfig {
+                active_workspace: 0,
+                workspaces: vec![SavedWorkspace {
+                    rows: 1,
+                    cols: 2,
+                    col_weights: vec![25.5, 120.0],
+                    row_weights: vec![42.75],
+                    windows: vec![win],
+                }],
+            },
+        );
+
+        let text = cfg.serialize();
+        let parsed = AppConfig::parse(&text).expect("unbounded config should parse");
+        assert!((parsed.sidebar_width - 1400.0).abs() < 0.2);
+        let ws = &parsed.folders.get("/tmp/huge").unwrap().workspaces[0];
+        assert!((ws.col_weights[0] - 25.5).abs() < 0.01);
+        assert!((ws.col_weights[1] - 120.0).abs() < 0.01);
+        assert!((ws.row_weights[0] - 42.75).abs() < 0.01);
+        let pwin = &ws.windows[0];
+        assert!((pwin.subpanel_w - 950.0).abs() < 0.1);
+        assert!((pwin.zoom_x - 85.0).abs() < 0.01);
+        assert!((pwin.zoom_y - 140.0).abs() < 0.01);
     }
 }

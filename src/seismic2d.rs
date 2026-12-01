@@ -216,8 +216,8 @@ pub fn render_seismic_2d(
                 let rel = pointer - plot_rect.min - state.pan;
                 let old_zx = state.zoom_x;
                 let old_zy = state.zoom_y;
-                state.zoom_x = (state.zoom_x * zoom_d).clamp(0.2, 20.0);
-                state.zoom_y = (state.zoom_y * zoom_d).clamp(0.2, 20.0);
+                state.zoom_x = (state.zoom_x * zoom_d).clamp(0.05, 1000.0);
+                state.zoom_y = (state.zoom_y * zoom_d).clamp(0.05, 1000.0);
                 state.pan.x -= rel.x * (state.zoom_x / old_zx - 1.0);
                 state.pan.y -= rel.y * (state.zoom_y / old_zy - 1.0);
                 view_changed = true;
@@ -229,7 +229,7 @@ pub fn render_seismic_2d(
                 if let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) {
                     let rel_x = pointer.x - plot_rect.left() - state.pan.x;
                     let old_zx = state.zoom_x;
-                    state.zoom_x = (state.zoom_x * (1.0 + d * 0.003)).clamp(0.2, 20.0);
+                    state.zoom_x = (state.zoom_x * (1.0 + d * 0.003)).clamp(0.05, 1000.0);
                     state.pan.x -= rel_x * (state.zoom_x / old_zx - 1.0);
                     view_changed = true;
                 }
@@ -238,7 +238,7 @@ pub fn render_seismic_2d(
                 if let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) {
                     let rel_y = pointer.y - plot_rect.top() - state.pan.y;
                     let old_zy = state.zoom_y;
-                    state.zoom_y = (state.zoom_y * (1.0 + d * 0.003)).clamp(0.2, 20.0);
+                    state.zoom_y = (state.zoom_y * (1.0 + d * 0.003)).clamp(0.05, 1000.0);
                     state.pan.y -= rel_y * (state.zoom_y / old_zy - 1.0);
                     view_changed = true;
                 }
@@ -257,7 +257,7 @@ pub fn render_seismic_2d(
     if top_axis_resp.dragged() {
         let dx = top_axis_resp.drag_delta().x;
         if dx.abs() > 0.0 {
-            state.zoom_x = (state.zoom_x * (1.0 + dx * 0.006)).clamp(0.2, 20.0);
+            state.zoom_x = (state.zoom_x * (1.0 + dx * 0.006)).clamp(0.05, 1000.0);
             view_changed = true;
         }
     }
@@ -268,7 +268,7 @@ pub fn render_seismic_2d(
     if left_axis_resp.dragged() {
         let dy = left_axis_resp.drag_delta().y;
         if dy.abs() > 0.0 {
-            state.zoom_y = (state.zoom_y * (1.0 + dy * 0.006)).clamp(0.2, 20.0);
+            state.zoom_y = (state.zoom_y * (1.0 + dy * 0.006)).clamp(0.05, 1000.0);
             view_changed = true;
         }
     }
