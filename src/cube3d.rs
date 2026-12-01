@@ -103,6 +103,7 @@ pub fn render_cube_3d(
     time_idx: usize,
     active_axis: SliceAxis,
     cmap: Colormap,
+    reversed_polarity: bool,
     gain: f32,
     custom_clip: bool,
     clip_min: f32,
@@ -202,7 +203,8 @@ pub fn render_cube_3d(
                 let (q2, d2) = project(p11, state.yaw_deg, state.pitch_deg, center, scale);
                 let (q3, d3) = project(p01, state.yaw_deg, state.pitch_deg, center, scale);
 
-                let norm = normalize_amp(amp, gain, custom_clip, clip_min, clip_max, auto_clip);
+                let pol = if reversed_polarity { -1.0 } else { 1.0 };
+                let norm = normalize_amp(amp, gain, custom_clip, clip_min, clip_max, auto_clip) * pol;
                 let rgb = map_amplitude_to_rgb(norm, cmap);
                 quads.push(Quad {
                     pts: [q0, q1, q2, q3],

@@ -113,6 +113,9 @@ pub fn render_seismic_2d(
     slice: &Slice2D,
     state: &mut Seismic2DState,
     cmap: Colormap,
+    show_color: bool,
+    show_wiggle: bool,
+    reversed_polarity: bool,
     gain: f32,
     custom_clip: bool,
     clip_min: f32,
@@ -149,7 +152,7 @@ pub fn render_seismic_2d(
         let w = slice.cols.max(1);
         let h = slice.rows.max(1);
         let mut pixels = vec![Color32::WHITE; w * h];
-        let pol = if state.reversed_polarity { -1.0 } else { 1.0 };
+        let pol = if reversed_polarity { -1.0 } else { 1.0 };
 
         for c in 0..slice.cols {
             let col_off = c * slice.rows;
@@ -277,7 +280,7 @@ pub fn render_seismic_2d(
 
     // Draw seismic color image
     let plot_painter = ui.painter_at(plot_rect);
-    if state.show_color {
+    if show_color {
         if let Some(tex) = &state.tex {
             plot_painter.image(
                 tex.id(),
@@ -292,7 +295,7 @@ pub fn render_seismic_2d(
 
     // Optional horizontal timelines
     if state.show_timelines && slice.rows > 1 {
-        let grid_stroke = Stroke::new(1.0, Color32::from_rgba_unmultiplied(180, 190, 205, 110));
+        let grid_stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(180, 190, 205, 110));
         let total_ms = (slice.rows - 1) as f32 * slice.row_step_ms;
         let step_ms = if total_ms > 400.0 { 50.0 } else { 25.0 };
         let mut t = 0.0f32;
@@ -307,14 +310,14 @@ pub fn render_seismic_2d(
     }
 
     // Optional Wiggle overlay
-    if state.show_wiggle && slice.cols > 0 && slice.rows > 1 {
+    if show_wiggle && slice.cols > 0 && slice.rows > 1 {
         let trace_w = content_rect.width() / (slice.cols as f32);
         let step_col = if trace_w < 3.5 {
             ((4.0 / trace_w).ceil() as usize).max(1)
         } else {
             1
         };
-        let pol = if state.reversed_polarity { -1.0 } else { 1.0 };
+        let pol = if reversed_polarity { -1.0 } else { 1.0 };
         let amp_px = (trace_w * step_col as f32 * 0.85).min(24.0);
         let wiggle_stroke = Stroke::new(1.0, Color32::from_rgb(28, 32, 40));
 

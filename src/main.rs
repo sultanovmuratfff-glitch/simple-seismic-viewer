@@ -304,6 +304,10 @@ struct WindowObject {
     clip_max: f32,
     agc_enabled: bool,
     agc_win_ms: f32,
+    cmap: Colormap,
+    show_color: bool,
+    show_wiggle: bool,
+    reversed_polarity: bool,
 }
 
 struct ViewportWindow {
@@ -330,7 +334,7 @@ impl ViewportWindow {
             render_3d: false,
             items: Vec::new(),
             show_subpanel: true,
-            subpanel_w: 145.0,
+            subpanel_w: 175.0,
             linked: false,
             slice_axis: SliceAxis::Inline,
             inline_idx: 0,
@@ -362,6 +366,10 @@ impl ViewportWindow {
                 clip_max: 1.0,
                 agc_enabled: false,
                 agc_win_ms: 200.0,
+                cmap: Colormap::RedWhiteBlue,
+                show_color: true,
+                show_wiggle: false,
+                reversed_polarity: false,
             });
             self.state_2d.invalidate_texture();
         }
@@ -572,6 +580,10 @@ impl GViewerApp {
                                 clip_max: it.clip_max,
                                 agc_enabled: it.agc_enabled,
                                 agc_win_ms: it.agc_win_ms,
+                                cmap: it.cmap,
+                                show_color: it.show_color,
+                                show_wiggle: it.show_wiggle,
+                                reversed_polarity: it.reversed_polarity,
                             })
                         })
                         .collect();
@@ -664,6 +676,10 @@ impl GViewerApp {
                             clip_max: sobj.clip_max,
                             agc_enabled: sobj.agc_enabled,
                             agc_win_ms: sobj.agc_win_ms,
+                            cmap: sobj.cmap,
+                            show_color: sobj.show_color,
+                            show_wiggle: sobj.show_wiggle,
+                            reversed_polarity: sobj.reversed_polarity,
                         });
                     }
                 }
@@ -1013,8 +1029,11 @@ impl GViewerApp {
                     }
                 }
                 if i.key_pressed(Key::W) {
-                    for w in wins.iter_mut() {
-                        w.state_2d.show_wiggle = !w.state_2d.show_wiggle;
+                    if let Some(w) = wins.iter_mut().find(|w| w.id == active_wid) {
+                        if let Some(item) = w.items.iter_mut().find(|it| it.visible) {
+                            item.show_wiggle = !item.show_wiggle;
+                            w.state_2d.invalidate_texture();
+                        }
                     }
                 }
                 if i.key_pressed(Key::R) {
@@ -1797,6 +1816,37 @@ impl GViewerApp {
                                             }
                                         }
                                     });
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        if ui.checkbox(&mut item.show_color, "Color").changed() {
+                                            obj_changed = true;
+                                        }
+                                        if ui.checkbox(&mut item.show_wiggle, "Wiggle").changed() {
+                                            obj_changed = true;
+                                        }
+                                        if ui
+                                            .checkbox(&mut item.reversed_polarity, "Rev")
+                                            .on_hover_text("Reversed polarity")
+                                            .changed()
+                                        {
+                                            obj_changed = true;
+                                        }
+                                    });
+                                    egui::ComboBox::from_id_salt(("obj_cmap_combo", win.id, vi))
+                                        .selected_text(item.cmap.label())
+                                        .width(126.0)
+                                        .show_ui(ui, |ui| {
+                                            for cm in [
+                                                Colormap::RedWhiteBlue,
+                                                Colormap::BlueWhiteRed,
+                                                Colormap::Grayscale,
+                                                Colormap::SeismicClassic,
+                                            ] {
+                                                if ui.selectable_value(&mut item.cmap, cm, cm.label()).changed() {
+                                                    obj_changed = true;
+                                                }
+                                            }
+                                        });
                                 });
                                 if obj_changed {
                                     win.state_2d.invalidate_texture();
@@ -1808,41 +1858,12 @@ impl GViewerApp {
                         ui.label(RichText::new("Operations").strong().size(11.0).color(pal.text_primary));
                         ui.separator();
                         let mut op_changed = false;
-                        if ui.checkbox(&mut win.state_2d.show_color, "Color").changed() {
-                            op_changed = true;
-                        }
-                        if ui.checkbox(&mut win.state_2d.show_wiggle, "Wiggle").changed() {
-                            op_changed = true;
-                        }
                         if ui.checkbox(&mut win.state_2d.show_timelines, "Timelines").changed() {
                             op_changed = true;
                         }
                         if ui.checkbox(&mut win.state_2d.show_header_plot, "Header Plot").changed() {
                             op_changed = true;
                         }
-                        if ui.checkbox(&mut win.state_2d.reversed_polarity, "Reversed").changed() {
-                            op_changed = true;
-                        }
-                        egui::ComboBox::from_id_salt(("win_cmap_combo", win.id))
-                            .selected_text(match win.cmap {
-                                Colormap::RedWhiteBlue => "Red-White-Blue",
-                                Colormap::BlueWhiteRed => "Blue-White-Red",
-                                Colormap::Grayscale => "Grayscale",
-                                Colormap::SeismicClassic => "Seismic Classic",
-                            })
-                            .width(120.0)
-                            .show_ui(ui, |ui| {
-                                for (cm, lbl) in [
-                                    (Colormap::RedWhiteBlue, "Red-White-Blue"),
-                                    (Colormap::BlueWhiteRed, "Blue-White-Red"),
-                                    (Colormap::Grayscale, "Grayscale"),
-                                    (Colormap::SeismicClassic, "Seismic Classic"),
-                                ] {
-                                    if ui.selectable_value(&mut win.cmap, cm, lbl).changed() {
-                                        op_changed = true;
-                                    }
-                                }
-                            });
                         if op_changed {
                             win.state_2d.invalidate_texture();
                         }
@@ -1960,11 +1981,14 @@ impl GViewerApp {
                                 apply_rms_agc(tr, hw);
                             }
                         }
-                        let active_cmap = win.cmap;
+                        let active_cmap = w_item.cmap;
                         let tex_key = ((vol_idx as u64) << 48)
                             ^ ((win.slice_axis as u64) << 40)
                             ^ ((slice_idx as u64) << 24)
                             ^ ((active_cmap as u64) << 16)
+                            ^ ((w_item.show_color as u64) << 15)
+                            ^ ((w_item.show_wiggle as u64) << 14)
+                            ^ ((w_item.reversed_polarity as u64) << 13)
                             ^ ((w_item.gain.to_bits() as u64) << 4)
                             ^ ((w_item.custom_clip as u64) << 3)
                             ^ ((w_item.agc_enabled as u64) << 2)
@@ -1978,6 +2002,9 @@ impl GViewerApp {
                             &slice,
                             &mut win.state_2d,
                             active_cmap,
+                            w_item.show_color,
+                            w_item.show_wiggle,
+                            w_item.reversed_polarity,
                             w_item.gain,
                             w_item.custom_clip,
                             w_item.clip_min,
@@ -2002,7 +2029,8 @@ impl GViewerApp {
                             win.xline_idx,
                             win.time_idx,
                             win.slice_axis,
-                            win.cmap,
+                            w_item.cmap,
+                            w_item.reversed_polarity,
                             w_item.gain,
                             w_item.custom_clip,
                             w_item.clip_min,
@@ -2134,17 +2162,37 @@ impl eframe::App for GViewerApp {
                 } else if ev.id == self.mac_menu.reset_config_id {
                     self.reset_all_settings(ctx);
                 } else if ev.id == self.mac_menu.cmap_rwb_id {
-                    self.cmap = Colormap::RedWhiteBlue;
-                    for w in self.active_windows_mut() { w.state_2d.invalidate_texture(); }
+                    let wid = self.active_win_id;
+                    if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
+                        if let Some(item) = w.items.iter_mut().find(|it| it.visible) {
+                            item.cmap = Colormap::RedWhiteBlue;
+                            w.state_2d.invalidate_texture();
+                        }
+                    }
                 } else if ev.id == self.mac_menu.cmap_bwr_id {
-                    self.cmap = Colormap::BlueWhiteRed;
-                    for w in self.active_windows_mut() { w.state_2d.invalidate_texture(); }
+                    let wid = self.active_win_id;
+                    if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
+                        if let Some(item) = w.items.iter_mut().find(|it| it.visible) {
+                            item.cmap = Colormap::BlueWhiteRed;
+                            w.state_2d.invalidate_texture();
+                        }
+                    }
                 } else if ev.id == self.mac_menu.cmap_gray_id {
-                    self.cmap = Colormap::Grayscale;
-                    for w in self.active_windows_mut() { w.state_2d.invalidate_texture(); }
+                    let wid = self.active_win_id;
+                    if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
+                        if let Some(item) = w.items.iter_mut().find(|it| it.visible) {
+                            item.cmap = Colormap::Grayscale;
+                            w.state_2d.invalidate_texture();
+                        }
+                    }
                 } else if ev.id == self.mac_menu.cmap_classic_id {
-                    self.cmap = Colormap::SeismicClassic;
-                    for w in self.active_windows_mut() { w.state_2d.invalidate_texture(); }
+                    let wid = self.active_win_id;
+                    if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
+                        if let Some(item) = w.items.iter_mut().find(|it| it.visible) {
+                            item.cmap = Colormap::SeismicClassic;
+                            w.state_2d.invalidate_texture();
+                        }
+                    }
                 } else if ev.id == self.mac_menu.op_hdr_id {
                     let wid = self.active_win_id;
                     if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
@@ -2153,12 +2201,18 @@ impl eframe::App for GViewerApp {
                 } else if ev.id == self.mac_menu.op_wiggle_id {
                     let wid = self.active_win_id;
                     if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
-                        w.state_2d.show_wiggle = !w.state_2d.show_wiggle;
+                        if let Some(item) = w.items.iter_mut().find(|it| it.visible) {
+                            item.show_wiggle = !item.show_wiggle;
+                            w.state_2d.invalidate_texture();
+                        }
                     }
                 } else if ev.id == self.mac_menu.op_color_id {
                     let wid = self.active_win_id;
                     if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
-                        w.state_2d.show_color = !w.state_2d.show_color;
+                        if let Some(item) = w.items.iter_mut().find(|it| it.visible) {
+                            item.show_color = !item.show_color;
+                            w.state_2d.invalidate_texture();
+                        }
                     }
                 } else if ev.id == self.mac_menu.op_timelines_id {
                     let wid = self.active_win_id;
@@ -2168,8 +2222,10 @@ impl eframe::App for GViewerApp {
                 } else if ev.id == self.mac_menu.op_polarity_id {
                     let wid = self.active_win_id;
                     if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
-                        w.state_2d.reversed_polarity = !w.state_2d.reversed_polarity;
-                        w.state_2d.invalidate_texture();
+                        if let Some(item) = w.items.iter_mut().find(|it| it.visible) {
+                            item.reversed_polarity = !item.reversed_polarity;
+                            w.state_2d.invalidate_texture();
+                        }
                     }
                 } else if ev.id == self.mac_menu.op_cube_box_id {
                     let wid = self.active_win_id;

@@ -18,6 +18,10 @@ pub struct SavedWindowObject {
     pub clip_max: f32,
     pub agc_enabled: bool,
     pub agc_win_ms: f32,
+    pub cmap: Colormap,
+    pub show_color: bool,
+    pub show_wiggle: bool,
+    pub reversed_polarity: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -274,7 +278,7 @@ impl AppConfig {
                     ));
                     for item in &win.items {
                         out.push_str(&format!(
-                            "OBJ|{}|{}|{:.4}|{}|{:.4}|{:.4}|{}|{:.2}\n",
+                            "OBJ|{}|{}|{:.4}|{}|{:.4}|{:.4}|{}|{:.2}|{}|{}|{}|{}\n",
                             escape_field(&item.file_name),
                             if item.visible { 1 } else { 0 },
                             item.gain,
@@ -283,6 +287,10 @@ impl AppConfig {
                             item.clip_max,
                             if item.agc_enabled { 1 } else { 0 },
                             item.agc_win_ms,
+                            cmap_to_u8(item.cmap),
+                            if item.show_color { 1 } else { 0 },
+                            if item.show_wiggle { 1 } else { 0 },
+                            if item.reversed_polarity { 1 } else { 0 },
                         ));
                     }
                 }
@@ -399,6 +407,21 @@ impl AppConfig {
                         .get_mut(ws_idx)?
                         .windows
                         .get_mut(win_idx)?;
+                    let (cmap, show_color, show_wiggle, reversed_polarity) = if parts.len() >= 13 {
+                        (
+                            u8_to_cmap(parts[9].parse::<u8>().ok()?),
+                            parts[10] == "1",
+                            parts[11] == "1",
+                            parts[12] == "1",
+                        )
+                    } else {
+                        (
+                            win.cmap,
+                            win.show_color,
+                            win.show_wiggle,
+                            win.reversed_polarity,
+                        )
+                    };
                     win.items.push(SavedWindowObject {
                         file_name: unescape_field(parts[1]),
                         visible: parts[2] == "1",
@@ -408,11 +431,130 @@ impl AppConfig {
                         clip_max: parts[6].parse::<f32>().ok()?,
                         agc_enabled: parts[7] == "1",
                         agc_win_ms: parts[8].parse::<f32>().ok()?.clamp(20.0, 1000.0),
+                        cmap,
+                        show_color,
+                        show_wiggle,
+                        reversed_polarity,
                     });
                 }
                 _ => {}
             }
         }
         Some(cfg)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_window(items: Vec<SavedWindowObject>) -> SavedWindow {
+        SavedWindow {
+            render_3d: false,
+            show_subpanel: true,
+            subpanel_w: 175.0,
+            linked: false,
+            slice_axis: SliceAxis::Inline,
+            inline_idx: 2,
+            xline_idx: 3,
+            time_idx: 4,
+            slice_step: 5,
+            zoom_x: 1.5,
+            zoom_y: 2.0,
+            cmap: Colormap::RedWhiteBlue,
+            show_wiggle: false,
+            show_color: true,
+            show_timelines: false,
+            show_header_plot: false,
+            reversed_polarity: false,
+            state_3d: Cube3DState::default(),
+            items,
+        }
+    }
+
+    #[test]
+    fn round_trip_per_object_display_settings() {
+        let obj1 = SavedWindowObject {
+            file_name: "vp_model.sgy".to_string(),
+            visible: true,
+            gain: 1.0,
+            custom_clip: false,
+            clip_min: -1.0,
+            clip_max: 1.0,
+            agc_enabled: false,
+            agc_win_ms: 200.0,
+            cmap: Colormap::Grayscale,
+            show_color: true,
+            show_wiggle: false,
+            reversed_polarity: true,
+        };
+        let obj2 = SavedWindowObject {
+            file_name: "rtm_image.sgy".to_string(),
+            visible: false,
+            gain: 2.5,
+            custom_clip: true,
+            clip_min: -0.5,
+            clip_max: 0.75,
+            agc_enabled: true,
+            agc_win_ms: 150.0,
+            cmap: Colormap::SeismicClassic,
+            show_color: false,
+            show_wiggle: true,
+            reversed_polarity: false,
+        };
+
+        let mut cfg = AppConfig::default();
+        cfg.folders.insert(
+            "/tmp/test_proj".to_string(),
+            FolderConfig {
+                active_workspace: 0,
+                workspaces: vec![SavedWorkspace {
+                    rows: 1,
+                    cols: 2,
+                    col_weights: vec![1.0, 2.0],
+                    row_weights: vec![1.0],
+                    windows: vec![sample_window(vec![obj1, obj2])],
+                }],
+            },
+        );
+
+        let text = cfg.serialize();
+        let parsed = AppConfig::parse(&text).expect("config should parse");
+        let fcfg = parsed.folders.get("/tmp/test_proj").expect("folder missing");
+        let items = &fcfg.workspaces[0].windows[0].items;
+        assert_eq!(items.len(), 2);
+
+        assert_eq!(items[0].file_name, "vp_model.sgy");
+        assert_eq!(items[0].cmap, Colormap::Grayscale);
+        assert!(items[0].show_color);
+        assert!(!items[0].show_wiggle);
+        assert!(items[0].reversed_polarity);
+
+        assert_eq!(items[1].file_name, "rtm_image.sgy");
+        assert_eq!(items[1].cmap, Colormap::SeismicClassic);
+        assert!(!items[1].show_color);
+        assert!(items[1].show_wiggle);
+        assert!(!items[1].reversed_polarity);
+    }
+
+    #[test]
+    fn legacy_9_field_obj_inherits_parent_window_settings() {
+        let legacy = "\
+VISCOPUPPY_CONFIG_V2
+THEME|0
+SIDEBAR|1|220.0
+FOLDER|/tmp/legacy|0
+WS|0|1|1|1.0000|1.0000
+WIN|0|0|1|145.00|0|0|0|0|0|5|1.000|1.000|1|1|0|0|0|1|-38.0000|26.0000|1.1500|1|0|1|1|1|0|35.000|0.000|0.000
+OBJ|legacy_data.sgy|1|1.0000|0|-1.0000|1.0000|0|200.00
+";
+        let parsed = AppConfig::parse(legacy).expect("legacy config should parse");
+        let fcfg = parsed.folders.get("/tmp/legacy").expect("folder missing");
+        let item = &fcfg.workspaces[0].windows[0].items[0];
+        assert_eq!(item.file_name, "legacy_data.sgy");
+        assert_eq!(item.cmap, Colormap::BlueWhiteRed);
+        assert!(item.show_wiggle);
+        assert!(!item.show_color);
+        assert!(item.reversed_polarity);
     }
 }
