@@ -14,6 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `SegyOutOfCoreSource` with O(1) regular-grid probing (Inline-major & Crossline-major), sampled amplitude statistics, and compact `VPIDX001` `.idx` indexing (automatic or background with progress & cancellation) for irregular surveys.
   - Migrated 2D sections, 3D Cube (`Cube3DSlices`), paged `Headers` tab with on-demand trace loading, and per-slice Bandpass/AGC onto the out-of-core engine.
   - Virtual `LazyDerivedSource` for `Difference / Norm` (`Raw A-B`, `Abs |A-B|`, `Per-Trace L1`, `Per-Trace L2`, `Per-Trace RMS`) computed on-the-fly per slice with flat memory usage.
+- **Cloud Backends (S3 / Yandex Cloud / GCS / HTTP), Zarr/MDIO (with ZFP) & Multi-Header SEG-Y Filtering (Issue #9)**:
+  - Unified `object_store` cloud backends (`ObjectStoreByteStore`, `CachedObjectStore`, `NetworkTelemetry`) supporting S3 / Yandex Object Storage / S3-compatible servers (with automatic path-style for IP/localhost endpoints and virtual-hosted domain rewriting), native Google Cloud Storage (`gs://`, including custom emulator base URLs), and direct HTTP(S) datasets.
+  - Out-of-core Zarr v2/v3 and MDIO v0/v1 reader (`ZarrMdioSource`) with Blosc/Zstd/Gzip/ZFP compression, `statsV1`-first parallel metadata opening, 48-way cancellable chunk streaming, and chunk-strided progressive preview across all 2D and 3D axes.
+  - Folder-only auto-discovery (including local symlinks for SEG-Y and Zarr/MDIO directories) via dedicated `File → Open Local / S3 / GCS / HTTP(S) Folder...` dialogs with categorized `Project Objects` and a type-aware `Headers / Structure` inspector.
+  - Multi-header SEG-Y dimension filtering (e.g. `Offset (37)` / `TR_OFF`, custom headers, range & `MeanStack`) directly inside per-object `Window Objects` settings, plus flicker-free 3D slice caching.
+  - Updated Linux and Windows Docker cross-build files (`cmake`, `g++`) for ZFP compilation.
 
 ## [0.2.0] - 2026-12-02
 
