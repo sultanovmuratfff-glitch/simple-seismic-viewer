@@ -11,13 +11,20 @@ categories = ["science", "visualization", "gui"]
 
 [dependencies]
 async-trait = "0.1"
+bytes = "1"
 eframe = "0.29"
+futures = "0.3"
 image = { version = "0.25", default-features = false, features = ["png"] }
 memmap2 = "0.9"
+object_store = { version = "0.14", features = ["aws", "gcp", "http"] }
 rfd = "0.15"
 rustfft = "6.2"
+serde_json = "1.0"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+url = "2.5"
 winit = "0.30"
+zarrs = { version = "0.23", features = ["async", "filesystem", "blosc", "zstd", "gzip", "zfp"] }
+zarrs_object_store = "0.7"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = "0.15"

@@ -57,3 +57,6 @@ $RECYCLE.BIN/
 MECHANICS.md
 mechanics.json
 /shots/
+/test-infra
+/test-infra/data/
+/test-infra/ssh/id_*

@@ -6,7 +6,7 @@ WORKDIR /src
 
 RUN set -eux; \
     apt-get update; \
-    apt-get install -y --no-install-recommends mingw-w64 zip ca-certificates; \
+    apt-get install -y --no-install-recommends mingw-w64 cmake zip ca-certificates; \
     rm -rf /var/lib/apt/lists/*; \
     rustup target add x86_64-pc-windows-gnu
 
@@ -16,6 +16,7 @@ COPY src ./src
 
 ENV CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
     CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc \
+    CXX_x86_64_pc_windows_gnu=x86_64-w64-mingw32-g++ \
     AR_x86_64_pc_windows_gnu=x86_64-w64-mingw32-ar
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
