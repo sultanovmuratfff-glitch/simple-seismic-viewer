@@ -4,7 +4,8 @@ use async_trait::async_trait;
 
 use crate::segy::{Slice2D, SliceAxis, TraceHeader};
 use crate::storage::{
-    next_volume_id, CancelToken, GeometryStatus, VolumeMetadata, VolumeSource,
+    next_volume_id, CancelToken, DatasetInspection, DatasetKind, GeometryStatus, VolumeMetadata,
+    VolumeSource,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -338,6 +339,33 @@ impl VolumeSource for LazyDerivedSource {
 
     fn read_trace_headers_page(&self, start: usize, count: usize) -> Result<Vec<TraceHeader>, String> {
         self.source_a.read_trace_headers_page(start, count)
+    }
+
+    fn dataset_kind(&self) -> DatasetKind {
+        DatasetKind::Derived
+    }
+
+    fn inspect(&self) -> DatasetInspection {
+        let m = &self.meta;
+        let ma = self.source_a.metadata();
+        let mb = self.source_b.metadata();
+        DatasetInspection {
+            kind: DatasetKind::Derived,
+            format_summary: format!("Virtual Derived ({}) · {}×{}×{}", self.metric.label(), m.nx, m.ny, m.nz),
+            structure_tree: vec![
+                ("Metric".to_string(), self.metric.label().to_string()),
+                ("Input A".to_string(), format!("{} ({}×{}×{})", ma.name, ma.nx, ma.ny, ma.nz)),
+                ("Input B".to_string(), format!("{} ({}×{}×{})", mb.name, mb.nx, mb.ny, mb.nz)),
+            ],
+            properties: vec![
+                ("Metric".to_string(), self.metric.label().to_string()),
+                ("Source A URI".to_string(), ma.uri),
+                ("Source B URI".to_string(), mb.uri),
+                ("Dimensions".to_string(), format!("{} × {} × {}", m.nx, m.ny, m.nz)),
+                ("Amplitude Range".to_string(), format!("[{:.4}, {:.4}]", m.min_amp, m.max_amp)),
+            ],
+            raw_metadata_json: None,
+        }
     }
 }
 

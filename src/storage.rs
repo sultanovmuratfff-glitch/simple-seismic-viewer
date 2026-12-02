@@ -17,6 +17,82 @@ pub fn next_volume_id() -> u64 {
     NEXT_VOLUME_ID.fetch_add(1, Ordering::Relaxed)
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NetworkStats {
+    pub bytes_downloaded: u64,
+    pub requests_total: u64,
+    pub requests_active: usize,
+    pub bytes_per_sec: f64,
+}
+
+pub struct NetworkTelemetry {
+    bytes_downloaded: AtomicU64,
+    requests_total: AtomicU64,
+    requests_active: AtomicUsize,
+    rate_state: Mutex<(std::time::Instant, u64, f64)>,
+}
+
+impl NetworkTelemetry {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            bytes_downloaded: AtomicU64::new(0),
+            requests_total: AtomicU64::new(0),
+            requests_active: AtomicUsize::new(0),
+            rate_state: Mutex::new((std::time::Instant::now(), 0, 0.0)),
+        })
+    }
+
+    pub fn begin_request(&self) {
+        self.requests_total.fetch_add(1, Ordering::Relaxed);
+        self.requests_active.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn end_request(&self, bytes_fetched: u64) {
+        self.requests_active.fetch_sub(1, Ordering::Relaxed);
+        if bytes_fetched > 0 {
+            let total = self.bytes_downloaded.fetch_add(bytes_fetched, Ordering::Relaxed) + bytes_fetched;
+            let mut st = self.rate_state.lock().unwrap();
+            let elapsed = st.0.elapsed().as_secs_f64();
+            if elapsed >= 0.35 {
+                let delta = total.saturating_sub(st.1) as f64;
+                let instant_rate = delta / elapsed;
+                st.2 = if st.2 > 0.0 {
+                    st.2 * 0.4 + instant_rate * 0.6
+                } else {
+                    instant_rate
+                };
+                st.0 = std::time::Instant::now();
+                st.1 = total;
+            }
+        }
+    }
+
+    pub fn snapshot(&self) -> NetworkStats {
+        let total = self.bytes_downloaded.load(Ordering::Relaxed);
+        let active = self.requests_active.load(Ordering::Relaxed);
+        let mut st = self.rate_state.lock().unwrap();
+        let elapsed = st.0.elapsed().as_secs_f64();
+        if elapsed > 1.5 && active == 0 {
+            st.2 = 0.0;
+            st.0 = std::time::Instant::now();
+            st.1 = total;
+        }
+        NetworkStats {
+            bytes_downloaded: total,
+            requests_total: self.requests_total.load(Ordering::Relaxed),
+            requests_active: active,
+            bytes_per_sec: st.2,
+        }
+    }
+
+    pub fn reset(&self) {
+        self.bytes_downloaded.store(0, Ordering::Relaxed);
+        self.requests_total.store(0, Ordering::Relaxed);
+        let mut st = self.rate_state.lock().unwrap();
+        *st = (std::time::Instant::now(), 0, 0.0);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LocalIoMode {
     Auto,
@@ -79,6 +155,243 @@ impl GeometryStatus {
             GeometryStatus::Indexing(p) => format!("Indexing {:.0}%", (p * 100.0).clamp(0.0, 100.0)),
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum DatasetKind {
+    Segy,
+    Mdio,
+    Zarr,
+    Derived,
+}
+
+impl DatasetKind {
+    pub const ALL: [DatasetKind; 4] = [
+        DatasetKind::Segy,
+        DatasetKind::Mdio,
+        DatasetKind::Zarr,
+        DatasetKind::Derived,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DatasetKind::Segy => "SEG-Y",
+            DatasetKind::Mdio => "MDIO",
+            DatasetKind::Zarr => "Zarr",
+            DatasetKind::Derived => "Derived",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DatasetInspection {
+    pub kind: DatasetKind,
+    pub format_summary: String,
+    pub structure_tree: Vec<(String, String)>,
+    pub properties: Vec<(String, String)>,
+    pub raw_metadata_json: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum HeaderValueKind {
+    I16,
+    I32,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum SegyHeaderField {
+    Inline,
+    Crossline,
+    Offset,
+    Cdp,
+    CdpTrace,
+    FieldRecord,
+    TraceNumber,
+    EnergySourcePoint,
+    TraceIdCode,
+    SourceX,
+    SourceY,
+    GroupX,
+    GroupY,
+    CdpX,
+    CdpY,
+    Custom {
+        name: String,
+        byte_offset_1based: u8,
+        kind: HeaderValueKind,
+    },
+}
+
+impl SegyHeaderField {
+    pub fn standard_fields() -> Vec<SegyHeaderField> {
+        vec![
+            Self::Inline,
+            Self::Crossline,
+            Self::Offset,
+            Self::Cdp,
+            Self::CdpTrace,
+            Self::FieldRecord,
+            Self::TraceNumber,
+            Self::EnergySourcePoint,
+            Self::TraceIdCode,
+            Self::SourceX,
+            Self::SourceY,
+            Self::GroupX,
+            Self::GroupY,
+            Self::CdpX,
+            Self::CdpY,
+        ]
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            Self::Inline => "Inline (189)".to_string(),
+            Self::Crossline => "Crossline (193)".to_string(),
+            Self::Offset => "Offset (37)".to_string(),
+            Self::Cdp => "CDP (21)".to_string(),
+            Self::CdpTrace => "CDP Trace (25)".to_string(),
+            Self::FieldRecord => "FFID / FieldRec (9)".to_string(),
+            Self::TraceNumber => "TraceNum (13)".to_string(),
+            Self::EnergySourcePoint => "ShotPoint / ESP (17)".to_string(),
+            Self::TraceIdCode => "TraceID Code (29)".to_string(),
+            Self::SourceX => "Source X (73)".to_string(),
+            Self::SourceY => "Source Y (77)".to_string(),
+            Self::GroupX => "Group X (81)".to_string(),
+            Self::GroupY => "Group Y (85)".to_string(),
+            Self::CdpX => "CDP X (181)".to_string(),
+            Self::CdpY => "CDP Y (185)".to_string(),
+            Self::Custom {
+                name,
+                byte_offset_1based,
+                kind,
+            } => {
+                let k = match kind {
+                    HeaderValueKind::I16 => "i16",
+                    HeaderValueKind::I32 => "i32",
+                };
+                if name.trim().is_empty() {
+                    format!("Byte {byte_offset_1based} ({k})")
+                } else {
+                    format!("{name} ({byte_offset_1based}, {k})")
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub fn read_from_raw(&self, raw: &[u8; 240]) -> i32 {
+        let read_i32 = |off0: usize| -> i32 {
+            let o = off0.min(236);
+            i32::from_be_bytes([raw[o], raw[o + 1], raw[o + 2], raw[o + 3]])
+        };
+        let read_i16 = |off0: usize| -> i32 {
+            let o = off0.min(238);
+            i16::from_be_bytes([raw[o], raw[o + 1]]) as i32
+        };
+        match self {
+            Self::FieldRecord => read_i32(8),
+            Self::TraceNumber => read_i32(12),
+            Self::EnergySourcePoint => read_i32(16),
+            Self::Cdp => read_i32(20),
+            Self::CdpTrace => read_i32(24),
+            Self::TraceIdCode => read_i16(28),
+            Self::Offset => read_i32(36),
+            Self::SourceX => read_i32(72),
+            Self::SourceY => read_i32(76),
+            Self::GroupX => read_i32(80),
+            Self::GroupY => read_i32(84),
+            Self::CdpX => read_i32(180),
+            Self::CdpY => read_i32(184),
+            Self::Inline => read_i32(188),
+            Self::Crossline => read_i32(192),
+            Self::Custom {
+                byte_offset_1based,
+                kind,
+                ..
+            } => {
+                let off0 = byte_offset_1based.saturating_sub(1) as usize;
+                match kind {
+                    HeaderValueKind::I16 => read_i16(off0),
+                    HeaderValueKind::I32 => read_i32(off0),
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum HeaderFilterOp {
+    Equals(i32),
+    Range { min: i32, max: i32 },
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SegyHeaderFilterRule {
+    pub enabled: bool,
+    pub field: SegyHeaderField,
+    pub op: HeaderFilterOp,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum DuplicatePolicy {
+    #[default]
+    First,
+    MeanStack,
+}
+
+impl DuplicatePolicy {
+    pub fn label(self) -> &'static str {
+        match self {
+            DuplicatePolicy::First => "First trace",
+            DuplicatePolicy::MeanStack => "Mean stack",
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SegyDimensionFilter {
+    pub x_axis: SegyHeaderField,
+    pub y_axis: SegyHeaderField,
+    pub rules: Vec<SegyHeaderFilterRule>,
+    pub duplicate_policy: DuplicatePolicy,
+}
+
+impl Default for SegyDimensionFilter {
+    fn default() -> Self {
+        Self {
+            x_axis: SegyHeaderField::Inline,
+            y_axis: SegyHeaderField::Crossline,
+            rules: Vec::new(),
+            duplicate_policy: DuplicatePolicy::First,
+        }
+    }
+}
+
+impl SegyDimensionFilter {
+    pub fn is_default(&self) -> bool {
+        self.x_axis == SegyHeaderField::Inline
+            && self.y_axis == SegyHeaderField::Crossline
+            && self.duplicate_policy == DuplicatePolicy::First
+            && self.rules.iter().all(|r| !r.enabled)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SegyHeaderSummary {
+    pub field: SegyHeaderField,
+    pub min_val: i32,
+    pub max_val: i32,
+    pub unique_values: Vec<i32>,
+    pub total_unique_capped: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SegyMultiDimInfo {
+    pub estimated_max_fold: usize,
+    pub matched_traces: usize,
+    pub total_traces: usize,
+    pub header_scanned: bool,
+    pub varying_headers: Vec<SegyHeaderSummary>,
 }
 
 #[derive(Clone, Debug)]
@@ -290,6 +603,7 @@ impl ByteStore for LocalMmapStore {
         self.len
     }
 
+    #[allow(dead_code)]
     fn is_remote(&self) -> bool {
         false
     }
@@ -420,6 +734,7 @@ impl ByteStore for LocalPreadStore {
         self.len
     }
 
+    #[allow(dead_code)]
     fn is_remote(&self) -> bool {
         false
     }
@@ -510,6 +825,16 @@ pub trait VolumeSource: Send + Sync {
     fn geometry_gen(&self) -> u64 {
         0
     }
+    #[allow(dead_code)]
+    fn is_remote(&self) -> bool {
+        false
+    }
+    fn supports_progressive_preview(&self) -> bool {
+        false
+    }
+    fn supports_progressive_preview_for_axis(&self, axis: SliceAxis) -> bool {
+        self.supports_progressive_preview() && !matches!(axis, SliceAxis::Inline)
+    }
 
     fn read_slice_sync(
         &self,
@@ -530,6 +855,21 @@ pub trait VolumeSource: Send + Sync {
         cancel: CancelToken,
     ) -> Result<Slice2D, String>;
 
+    #[allow(clippy::too_many_arguments)]
+    async fn read_slice_strided(
+        &self,
+        axis: SliceAxis,
+        index: usize,
+        cut_az_deg: f32,
+        cut_dip_deg: f32,
+        cut_offset: f32,
+        _stride: usize,
+        cancel: CancelToken,
+    ) -> Result<Slice2D, String> {
+        self.read_slice(axis, index, cut_az_deg, cut_dip_deg, cut_offset, cancel)
+            .await
+    }
+
     fn read_trace(&self, trace_idx: usize) -> Result<(TraceHeader, Vec<f32>), String>;
     fn read_trace_headers_page(&self, start: usize, count: usize) -> Result<Vec<TraceHeader>, String>;
 
@@ -544,12 +884,53 @@ pub trait VolumeSource: Send + Sync {
     ) -> Result<VolumeMetadata, String> {
         Err("Indexing not supported for this volume".to_string())
     }
+
+    fn dataset_kind(&self) -> DatasetKind {
+        DatasetKind::Segy
+    }
+
+    fn inspect(&self) -> DatasetInspection {
+        let meta = self.metadata();
+        DatasetInspection {
+            kind: self.dataset_kind(),
+            format_summary: format!("{} · {}", meta.name, self.backend_label()),
+            structure_tree: vec![(meta.name.clone(), format!("{}×{}×{}", meta.nx, meta.ny, meta.nz))],
+            properties: vec![
+                ("Backend".to_string(), self.backend_label().to_string()),
+                ("Dimensions".to_string(), format!("{} × {} × {}", meta.nx, meta.ny, meta.nz)),
+                ("Traces".to_string(), meta.n_traces.to_string()),
+                ("Sample Step (dt)".to_string(), format!("{:.3} ms", meta.dt_ms)),
+                ("Start Time (t0)".to_string(), format!("{:.3} ms", meta.t0_ms)),
+                ("Amplitude Range".to_string(), format!("[{:.4}, {:.4}]", meta.min_amp, meta.max_amp)),
+            ],
+            raw_metadata_json: None,
+        }
+    }
+
+    fn segy_filter(&self) -> Option<SegyDimensionFilter> {
+        None
+    }
+
+    fn segy_multidim_info(&self) -> Option<SegyMultiDimInfo> {
+        None
+    }
+
+    fn apply_segy_filter(&self, _filter: SegyDimensionFilter) -> Result<VolumeMetadata, String> {
+        Err("Header filtering is only supported for SEG-Y volumes.".to_string())
+    }
 }
 
 pub struct IndexJobHandle {
     pub progress_permille: Arc<AtomicU32>,
     pub cancel: CancelToken,
     pub result: Arc<Mutex<Option<Result<VolumeMetadata, String>>>>,
+}
+
+pub type FolderOpenResultSlot = Arc<Mutex<Option<Result<Vec<crate::segy::SeismicVolume>, String>>>>;
+
+pub struct OpenFolderJobHandle {
+    pub cancel: CancelToken,
+    pub result: FolderOpenResultSlot,
 }
 
 pub struct SliceScheduler {
@@ -561,8 +942,11 @@ pub struct SliceScheduler {
 
 impl SliceScheduler {
     pub fn new() -> Self {
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get().clamp(4, 16))
+            .unwrap_or(8);
         let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(4)
+            .worker_threads(workers)
             .thread_name("viscopuppy-io")
             .enable_all()
             .build()
@@ -575,6 +959,11 @@ impl SliceScheduler {
         }
     }
 
+    pub fn runtime_handle(&self) -> tokio::runtime::Handle {
+        self.rt.handle().clone()
+    }
+
+    #[allow(dead_code)]
     pub fn request_slice(
         &self,
         slot: SliceSlotId,
@@ -583,19 +972,31 @@ impl SliceScheduler {
         cache: Arc<CacheManager>,
         repaint_ctx: Option<egui::Context>,
     ) {
-        if cache.get_slice(&key).is_some() {
+        self.request_slice_progressive(slot, key, None, source, cache, repaint_ctx);
+    }
+
+    pub fn request_slice_progressive(
+        &self,
+        slot: SliceSlotId,
+        full_key: SliceRequestKey,
+        preview_stride: Option<usize>,
+        source: Arc<dyn VolumeSource>,
+        cache: Arc<CacheManager>,
+        repaint_ctx: Option<egui::Context>,
+    ) {
+        if cache.get_slice(&full_key).is_some() {
             return;
         }
         let token = {
             let mut guard = self.in_flight.lock().unwrap();
             if let Some((cur_key, cur_tok)) = guard.get(&slot) {
-                if *cur_key == key && !cur_tok.is_cancelled() {
+                if *cur_key == full_key && !cur_tok.is_cancelled() {
                     return;
                 }
                 cur_tok.cancel();
             }
             let tok = CancelToken::new();
-            guard.insert(slot, (key, tok.clone()));
+            guard.insert(slot, (full_key, tok.clone()));
             tok
         };
 
@@ -605,32 +1006,69 @@ impl SliceScheduler {
         let errors = self.errors.clone();
 
         self.rt.spawn(async move {
-            let cut_az = f32::from_bits(key.cut_az_bits);
-            let cut_dip = f32::from_bits(key.cut_dip_bits);
-            let cut_off = f32::from_bits(key.cut_off_bits);
-            let res = source
-                .read_slice(key.axis, key.index, cut_az, cut_dip, cut_off, token.clone())
-                .await;
+            let cut_az = f32::from_bits(full_key.cut_az_bits);
+            let cut_dip = f32::from_bits(full_key.cut_dip_bits);
+            let cut_off = f32::from_bits(full_key.cut_off_bits);
 
-            match res {
-                Ok(slice) if !token.is_cancelled() => {
-                    cache.put_slice(key, Arc::new(slice));
-                }
-                Ok(_) => {}
-                Err(e) if !token.is_cancelled() => {
-                    let mut eg = errors.lock().unwrap();
-                    if eg.len() >= 32 {
-                        eg.remove(0);
+            if let Some(stride) = preview_stride.filter(|&s| s > 1) {
+                let mut preview_key = full_key;
+                preview_key.stride = stride;
+                if cache.get_slice(&preview_key).is_none() && !token.is_cancelled() {
+                    if let Ok(prev_slice) = source
+                        .read_slice_strided(
+                            preview_key.axis,
+                            preview_key.index,
+                            cut_az,
+                            cut_dip,
+                            cut_off,
+                            stride,
+                            token.clone(),
+                        )
+                        .await
+                    {
+                        if !token.is_cancelled() {
+                            cache.put_slice(preview_key, Arc::new(prev_slice));
+                            if let Some(ref ctx) = repaint_ctx {
+                                ctx.request_repaint();
+                            }
+                        }
                     }
-                    eg.push(e);
                 }
-                Err(_) => {}
+            }
+
+            if !token.is_cancelled() {
+                let res = source
+                    .read_slice_strided(
+                        full_key.axis,
+                        full_key.index,
+                        cut_az,
+                        cut_dip,
+                        cut_off,
+                        full_key.stride,
+                        token.clone(),
+                    )
+                    .await;
+
+                match res {
+                    Ok(slice) if !token.is_cancelled() => {
+                        cache.put_slice(full_key, Arc::new(slice));
+                    }
+                    Ok(_) => {}
+                    Err(e) if !token.is_cancelled() => {
+                        let mut eg = errors.lock().unwrap();
+                        if eg.len() >= 32 {
+                            eg.remove(0);
+                        }
+                        eg.push(e);
+                    }
+                    Err(_) => {}
+                }
             }
 
             {
                 let mut guard = in_flight.lock().unwrap();
                 if let Some((cur_key, _)) = guard.get(&slot) {
-                    if *cur_key == key {
+                    if *cur_key == full_key {
                         guard.remove(&slot);
                     }
                 }
@@ -689,6 +1127,35 @@ impl SliceScheduler {
             cancel,
             result,
         }
+    }
+
+    pub fn spawn_folder_open_job<F>(
+        &self,
+        fut: F,
+        repaint_ctx: Option<egui::Context>,
+    ) -> OpenFolderJobHandle
+    where
+        F: std::future::Future<Output = Result<Vec<crate::segy::SeismicVolume>, String>> + Send + 'static,
+    {
+        let cancel = CancelToken::new();
+        let result = Arc::new(Mutex::new(None));
+        let r_clone = result.clone();
+        let c_clone = cancel.clone();
+        self.active_count.fetch_add(1, Ordering::Relaxed);
+        let active_count = self.active_count.clone();
+
+        self.rt.spawn(async move {
+            let res = fut.await;
+            if !c_clone.is_cancelled() {
+                *r_clone.lock().unwrap() = Some(res);
+            }
+            active_count.fetch_sub(1, Ordering::Relaxed);
+            if let Some(ctx) = repaint_ctx {
+                ctx.request_repaint();
+            }
+        });
+
+        OpenFolderJobHandle { cancel, result }
     }
 }
 
