@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Out-of-Core Core Engine, Local mmap/pread, LRU Cache & Lazy Derived Volumes (Issue #7)**:
+  - Unified `ByteStore` (`LocalMmapStore` + Lustre/NFS-friendly coalesced `LocalPreadStore`) and `VolumeSource` engine with non-blocking `tokio` `SliceScheduler` and per-slot request cancellation.
+  - Two-tier `CacheManager`: byte-budgeted RAM LRU cache for decoded slices and Disk LRU cache (`~/.cache/viscopuppy`) for `.idx` geometry indices and chunks, configurable via **Tools → Cache & Storage...** and the clickable bottom status bar cache indicator.
+  - `SegyOutOfCoreSource` with O(1) regular-grid probing (Inline-major & Crossline-major), sampled amplitude statistics, and compact `VPIDX001` `.idx` indexing (automatic or background with progress & cancellation) for irregular surveys.
+  - Migrated 2D sections, 3D Cube (`Cube3DSlices`), paged `Headers` tab with on-demand trace loading, and per-slice Bandpass/AGC onto the out-of-core engine.
+  - Virtual `LazyDerivedSource` for `Difference / Norm` (`Raw A-B`, `Abs |A-B|`, `Per-Trace L1`, `Per-Trace L2`, `Per-Trace RMS`) computed on-the-fly per slice with flat memory usage.
+
 ## [0.2.0] - 2026-12-02
 
 ### Added
