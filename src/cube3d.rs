@@ -1,6 +1,38 @@
 use crate::dsp::{compute_clip_range, map_amplitude_to_rgb, normalize_range, ClipMode, Colormap};
-use crate::segy::{SeismicVolume, SliceAxis};
+use crate::segy::{SeismicVolume, Slice2D, SliceAxis};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Stroke, Vec2};
+
+pub struct Cube3DSlices<'a> {
+    pub inline: Option<&'a Slice2D>,
+    pub xline: Option<&'a Slice2D>,
+    pub time: Option<&'a Slice2D>,
+    pub cut: Option<&'a Slice2D>,
+    pub loading: bool,
+}
+
+#[inline]
+fn sample_slice_bilinear(slice: &Slice2D, u: f32, v: f32) -> f32 {
+    if slice.cols == 0 || slice.rows == 0 || slice.data.is_empty() {
+        return 0.0;
+    }
+    let fx = u.clamp(0.0, 1.0) * (slice.cols.saturating_sub(1) as f32);
+    let fy = v.clamp(0.0, 1.0) * (slice.rows.saturating_sub(1) as f32);
+    let x0 = (fx.floor() as usize).min(slice.cols - 1);
+    let y0 = (fy.floor() as usize).min(slice.rows - 1);
+    let x1 = (x0 + 1).min(slice.cols - 1);
+    let y1 = (y0 + 1).min(slice.rows - 1);
+    let tx = fx - x0 as f32;
+    let ty = fy - y0 as f32;
+
+    let c00 = slice.data[x0 * slice.rows + y0];
+    let c10 = slice.data[x1 * slice.rows + y0];
+    let c01 = slice.data[x0 * slice.rows + y1];
+    let c11 = slice.data[x1 * slice.rows + y1];
+
+    let c0 = c00 * (1.0 - tx) + c10 * tx;
+    let c1 = c01 * (1.0 - tx) + c11 * tx;
+    c0 * (1.0 - ty) + c1 * ty
+}
 
 #[derive(Clone, Debug)]
 pub struct Cube3DState {
@@ -97,6 +129,7 @@ pub fn render_cube_3d(
     pane_id: usize,
     rect: Rect,
     vol: &SeismicVolume,
+    slices: &Cube3DSlices<'_>,
     state: &mut Cube3DState,
     inline_idx: usize,
     xline_idx: usize,
@@ -173,7 +206,7 @@ pub fn render_cube_3d(
     };
     let box_pt = |u: f32, v: f32, w: f32| Vec3::new((u - 0.5) * 2.0 * hx, (v - 0.5) * 2.0 * hy, (w - 0.5) * 2.0 * hz);
 
-    let (lo, hi) = compute_clip_range(&vol.samples, clip_mode, clip_percentile, clip_min, clip_max);
+    let (lo, hi) = compute_clip_range(&vol.sampled_values, clip_mode, clip_percentile, clip_min, clip_max);
     *eff_range_out = (lo, hi);
 
     let mut quads: Vec<Quad> = Vec::with_capacity(7200);
@@ -232,59 +265,67 @@ pub fn render_cube_3d(
 
     // 1. Inline slice (constant u = u_inline)
     if state.show_inline {
-        let u_max_v = if state.cutaway_mode { v_xline } else { 1.0 };
-        add_grid_slice(res_u, res_v, &|s, t| {
-            let v = s * u_max_v;
-            let w = t;
-            let p = box_pt(u_inline, v, w);
-            let amp = vol.sample_trilinear(u_inline, v, w);
-            (p, amp)
-        });
+        if let Some(sl) = slices.inline {
+            let u_max_v = if state.cutaway_mode { v_xline } else { 1.0 };
+            add_grid_slice(res_u, res_v, &|s, t| {
+                let v = s * u_max_v;
+                let w = t;
+                let p = box_pt(u_inline, v, w);
+                let amp = sample_slice_bilinear(sl, v, w);
+                (p, amp)
+            });
+        }
     }
 
     // 2. Crossline slice (constant v = v_xline)
     if state.show_xline {
-        let u_max = if state.cutaway_mode { u_inline } else { 1.0 };
-        add_grid_slice(res_u, res_v, &|s, t| {
-            let u = s * u_max;
-            let w = t;
-            let p = box_pt(u, v_xline, w);
-            let amp = vol.sample_trilinear(u, v_xline, w);
-            (p, amp)
-        });
+        if let Some(sl) = slices.xline {
+            let u_max = if state.cutaway_mode { u_inline } else { 1.0 };
+            add_grid_slice(res_u, res_v, &|s, t| {
+                let u = s * u_max;
+                let w = t;
+                let p = box_pt(u, v_xline, w);
+                let amp = sample_slice_bilinear(sl, u, w);
+                (p, amp)
+            });
+        }
     }
 
     // 3. Time slice (constant w = w_time)
     if state.show_time {
-        add_grid_slice(res_u, res_v, &|s, t| {
-            let u = s;
-            let v = t;
-            let p = box_pt(u, v, w_time);
-            let amp = vol.sample_trilinear(u, v, w_time);
-            (p, amp)
-        });
+        if let Some(sl) = slices.time {
+            add_grid_slice(res_u, res_v, &|s, t| {
+                let u = s;
+                let v = t;
+                let p = box_pt(u, v, w_time);
+                let amp = sample_slice_bilinear(sl, u, v);
+                (p, amp)
+            });
+        }
     }
 
     // 4. Arbitrary Cut Plane (oblique / vertical slice through the cube)
     if state.show_cut {
-        let az = state.cut_az_deg.to_radians();
-        let dip = state.cut_dip_deg.to_radians();
-        let dir_x = az.cos();
-        let dir_y = az.sin();
-        let norm_x = -dir_y;
-        let norm_y = dir_x;
-        let off = state.cut_offset.clamp(-0.45, 0.45);
-        let dip_shift = dip.tan() * 0.35;
+        if let Some(sl) = slices.cut {
+            let az = state.cut_az_deg.to_radians();
+            let dip = state.cut_dip_deg.to_radians();
+            let dir_x = az.cos();
+            let dir_y = az.sin();
+            let norm_x = -dir_y;
+            let norm_y = dir_x;
+            let off = state.cut_offset.clamp(-0.45, 0.45);
+            let dip_shift = dip.tan() * 0.35;
 
-        add_grid_slice(res_u, res_v, &|s, t| {
-            let ss = s - 0.5;
-            let w = t;
-            let u = (0.5 + ss * dir_x + off * norm_x + (w - 0.5) * dip_shift * norm_x).clamp(0.0, 1.0);
-            let v = (0.5 + ss * dir_y + off * norm_y + (w - 0.5) * dip_shift * norm_y).clamp(0.0, 1.0);
-            let p = box_pt(u, v, w);
-            let amp = vol.sample_trilinear(u, v, w);
-            (p, amp)
-        });
+            add_grid_slice(res_u, res_v, &|s, t| {
+                let ss = s - 0.5;
+                let w = t;
+                let u = (0.5 + ss * dir_x + off * norm_x + (w - 0.5) * dip_shift * norm_x).clamp(0.0, 1.0);
+                let v = (0.5 + ss * dir_y + off * norm_y + (w - 0.5) * dip_shift * norm_y).clamp(0.0, 1.0);
+                let p = box_pt(u, v, w);
+                let amp = sample_slice_bilinear(sl, s, t);
+                (p, amp)
+            });
+        }
     }
 
     // Painter's algorithm sort: far (small y2) to near (large y2)
@@ -417,13 +458,15 @@ pub fn render_cube_3d(
     }
 
     // Bottom-right status pill
+    let loading_suffix = if slices.loading { "  |  Loading..." } else { "" };
     let pill_text = format!(
-        "IL: {}  XL: {}  Z: {:.0}  |  Yaw {:.0}° Pitch {:.0}°",
+        "IL: {}  XL: {}  Z: {:.0}  |  Yaw {:.0}° Pitch {:.0}°{}",
         vol.inline_values.get(inline_idx).copied().unwrap_or(1),
         vol.xline_values.get(xline_idx).copied().unwrap_or(1),
         vol.t0_ms + time_idx as f32 * vol.dt_ms,
         state.yaw_deg,
-        state.pitch_deg
+        state.pitch_deg,
+        loading_suffix
     );
     let pill_fg = Color32::from_rgb(55, 62, 74);
     let pill_galley = painter.layout_no_wrap(pill_text, FontId::proportional(11.0), pill_fg);

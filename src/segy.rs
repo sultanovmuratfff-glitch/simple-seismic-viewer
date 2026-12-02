@@ -1,7 +1,11 @@
-use std::collections::BTreeSet;
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Write};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crate::cache::CacheManager;
+use crate::segy_ooc::{MemoryVolumeSource, SegyOutOfCoreSource};
+use crate::storage::{open_local_store, GeometryStatus, LocalIoMode, VolumeSource};
 
 /// Standard IBM037 / EBCDIC to ASCII lookup table (256 bytes).
 const EBCDIC_TO_ASCII: [u8; 256] = [
@@ -321,7 +325,7 @@ impl TraceHeader {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum SliceAxis {
     Inline = 0,
     Crossline = 1,
@@ -378,27 +382,25 @@ pub struct Slice2D {
 
 #[derive(Clone)]
 pub struct SeismicVolume {
+    pub source: Arc<dyn VolumeSource>,
     pub name: String,
     pub file_path: Option<PathBuf>,
     pub ebcdic_text: String,
     pub bin_header: BinaryHeader,
-    pub trace_headers: Vec<TraceHeader>,
-    /// Flat trace-major array: `traces[trace_idx * nz + sample_idx]`
-    pub samples: Vec<f32>,
     pub n_traces: usize,
     pub nz: usize,
     pub nx: usize,
     pub ny: usize,
     pub inline_values: Vec<i32>,
     pub xline_values: Vec<i32>,
-    /// Maps `ix * ny + iy` -> `Option<trace_idx>`
-    pub grid: Vec<Option<usize>>,
     pub dt_ms: f32,
     pub t0_ms: f32,
     pub is_3d: bool,
     pub min_amp: f32,
     pub max_amp: f32,
     pub rms_amp: f32,
+    pub sampled_values: Vec<f32>,
+    pub geometry_status: GeometryStatus,
     pub gain: f32,
     pub custom_clip: bool,
     pub clip_min: f32,
@@ -408,397 +410,106 @@ pub struct SeismicVolume {
 }
 
 impl SeismicVolume {
-    pub fn recompute_stats(&mut self) {
-        if self.samples.is_empty() {
-            self.min_amp = -1.0;
-            self.max_amp = 1.0;
-            self.rms_amp = 0.0;
-            return;
-        }
-        let mut mn = f32::INFINITY;
-        let mut mx = f32::NEG_INFINITY;
-        let mut sum_sq = 0.0f64;
-        for &v in &self.samples {
-            if v.is_finite() {
-                if v < mn {
-                    mn = v;
-                }
-                if v > mx {
-                    mx = v;
-                }
-                sum_sq += (v as f64) * (v as f64);
-            }
-        }
-        self.min_amp = if mn.is_finite() { mn } else { -1.0 };
-        self.max_amp = if mx.is_finite() { mx } else { 1.0 };
-        self.rms_amp = (sum_sq / (self.samples.len() as f64)).sqrt() as f32;
-        if !self.custom_clip {
-            self.clip_min = self.min_amp;
-            self.clip_max = self.max_amp;
-        }
-    }
-
-    pub fn build_grid(&mut self) {
-        let mut il_set = BTreeSet::new();
-        let mut xl_set = BTreeSet::new();
-        for h in &self.trace_headers {
-            il_set.insert(h.inline_no);
-            xl_set.insert(h.crossline_no);
-        }
-        if il_set.len() > 1 && xl_set.len() > 1 {
-            self.is_3d = true;
-            self.inline_values = il_set.into_iter().collect();
-            self.xline_values = xl_set.into_iter().collect();
-            self.nx = self.inline_values.len();
-            self.ny = self.xline_values.len();
-            self.grid = vec![None; self.nx * self.ny];
-            for (ti, h) in self.trace_headers.iter().enumerate() {
-                if let (Ok(ix), Ok(iy)) = (
-                    self.inline_values.binary_search(&h.inline_no),
-                    self.xline_values.binary_search(&h.crossline_no),
-                ) {
-                    self.grid[ix * self.ny + iy] = Some(ti);
-                }
-            }
-        } else {
-            self.is_3d = false;
-            self.nx = 1;
-            self.ny = self.n_traces.max(1);
-            self.inline_values = vec![1];
-            self.xline_values = (1..=self.n_traces as i32).collect();
-            self.grid = (0..self.n_traces).map(Some).collect();
+    pub fn from_source(source: Arc<dyn VolumeSource>, file_path: Option<PathBuf>) -> Self {
+        let meta = source.metadata();
+        Self {
+            source,
+            name: meta.name,
+            file_path,
+            ebcdic_text: meta.ebcdic_text,
+            bin_header: meta.bin_header,
+            n_traces: meta.n_traces,
+            nz: meta.nz,
+            nx: meta.nx,
+            ny: meta.ny,
+            inline_values: meta.inline_values,
+            xline_values: meta.xline_values,
+            dt_ms: meta.dt_ms,
+            t0_ms: meta.t0_ms,
+            is_3d: meta.is_3d,
+            min_amp: meta.min_amp,
+            max_amp: meta.max_amp,
+            rms_amp: meta.rms_amp,
+            sampled_values: meta.sampled_values,
+            geometry_status: meta.geometry_status,
+            gain: 1.0,
+            custom_clip: false,
+            clip_min: meta.min_amp,
+            clip_max: meta.max_amp,
+            visible: true,
+            accent_color: [0x00, 0x4C, 0x97],
         }
     }
 
-    #[inline]
-    pub fn sample_at(&self, ix: usize, iy: usize, iz: usize) -> f32 {
-        if ix >= self.nx || iy >= self.ny || iz >= self.nz {
-            return 0.0;
-        }
-        if let Some(ti) = self.grid[ix * self.ny + iy] {
-            self.samples[ti * self.nz + iz]
-        } else {
-            0.0
-        }
-    }
-
-    /// Trilinear sample in normalized cube coordinates u, v, w in [0, 1].
-    pub fn sample_trilinear(&self, u: f32, v: f32, w: f32) -> f32 {
-        if self.nx == 0 || self.ny == 0 || self.nz == 0 {
-            return 0.0;
-        }
-        let fx = u.clamp(0.0, 1.0) * (self.nx.saturating_sub(1) as f32);
-        let fy = v.clamp(0.0, 1.0) * (self.ny.saturating_sub(1) as f32);
-        let fz = w.clamp(0.0, 1.0) * (self.nz.saturating_sub(1) as f32);
-
-        let x0 = (fx.floor() as usize).min(self.nx - 1);
-        let y0 = (fy.floor() as usize).min(self.ny - 1);
-        let z0 = (fz.floor() as usize).min(self.nz - 1);
-        let x1 = (x0 + 1).min(self.nx - 1);
-        let y1 = (y0 + 1).min(self.ny - 1);
-        let z1 = (z0 + 1).min(self.nz - 1);
-
-        let tx = fx - x0 as f32;
-        let ty = fy - y0 as f32;
-        let tz = fz - z0 as f32;
-
-        let c000 = self.sample_at(x0, y0, z0);
-        let c100 = self.sample_at(x1, y0, z0);
-        let c010 = self.sample_at(x0, y1, z0);
-        let c110 = self.sample_at(x1, y1, z0);
-        let c001 = self.sample_at(x0, y0, z1);
-        let c101 = self.sample_at(x1, y0, z1);
-        let c011 = self.sample_at(x0, y1, z1);
-        let c111 = self.sample_at(x1, y1, z1);
-
-        let c00 = c000 * (1.0 - tx) + c100 * tx;
-        let c10 = c010 * (1.0 - tx) + c110 * tx;
-        let c01 = c001 * (1.0 - tx) + c101 * tx;
-        let c11 = c011 * (1.0 - tx) + c111 * tx;
-
-        let c0 = c00 * (1.0 - ty) + c10 * ty;
-        let c1 = c01 * (1.0 - ty) + c11 * ty;
-
-        c0 * (1.0 - tz) + c1 * tz
-    }
-
-    pub fn extract_slice(&self, axis: SliceAxis, index: usize, cut_az_deg: f32, cut_dip_deg: f32, cut_offset: f32) -> Slice2D {
-        match axis {
-            SliceAxis::Inline => {
-                let ix = index.min(self.nx.saturating_sub(1));
-                let cols = self.ny;
-                let rows = self.nz;
-                let mut data = Vec::with_capacity(cols * rows);
-                let mut col_labels = Vec::with_capacity(cols);
-                let mut headers = Vec::with_capacity(cols);
-                for iy in 0..cols {
-                    col_labels.push(self.xline_values.get(iy).copied().unwrap_or(iy as i32 + 1));
-                    if let Some(ti) = self.grid.get(ix * self.ny + iy).copied().flatten() {
-                        let start = ti * self.nz;
-                        data.extend_from_slice(&self.samples[start..start + self.nz]);
-                        headers.push(self.trace_headers[ti].clone());
-                    } else {
-                        data.resize(data.len() + rows, 0.0);
-                        headers.push(TraceHeader::default());
-                    }
-                }
-                Slice2D {
-                    cols,
-                    rows,
-                    data,
-                    col_labels,
-                    headers,
-                    row_start_ms: self.t0_ms,
-                    row_step_ms: self.dt_ms,
-                    is_time_slice: false,
-                    col_axis_title: "Crossline".to_string(),
-                    row_axis_title: "Z".to_string(),
-                }
-            }
-            SliceAxis::Crossline => {
-                let iy = index.min(self.ny.saturating_sub(1));
-                let cols = self.nx;
-                let rows = self.nz;
-                let mut data = Vec::with_capacity(cols * rows);
-                let mut col_labels = Vec::with_capacity(cols);
-                let mut headers = Vec::with_capacity(cols);
-                for ix in 0..cols {
-                    col_labels.push(self.inline_values.get(ix).copied().unwrap_or(ix as i32 + 1));
-                    if let Some(ti) = self.grid.get(ix * self.ny + iy).copied().flatten() {
-                        let start = ti * self.nz;
-                        data.extend_from_slice(&self.samples[start..start + self.nz]);
-                        headers.push(self.trace_headers[ti].clone());
-                    } else {
-                        data.resize(data.len() + rows, 0.0);
-                        headers.push(TraceHeader::default());
-                    }
-                }
-                Slice2D {
-                    cols,
-                    rows,
-                    data,
-                    col_labels,
-                    headers,
-                    row_start_ms: self.t0_ms,
-                    row_step_ms: self.dt_ms,
-                    is_time_slice: false,
-                    col_axis_title: "Inline".to_string(),
-                    row_axis_title: "Z".to_string(),
-                }
-            }
-            SliceAxis::TimeSlice => {
-                let iz = index.min(self.nz.saturating_sub(1));
-                let cols = self.nx;
-                let rows = self.ny;
-                let mut data = Vec::with_capacity(cols * rows);
-                let mut col_labels = Vec::with_capacity(cols);
-                let mut headers = Vec::with_capacity(cols);
-                for ix in 0..cols {
-                    col_labels.push(self.inline_values.get(ix).copied().unwrap_or(ix as i32 + 1));
-                    for iy in 0..rows {
-                        data.push(self.sample_at(ix, iy, iz));
-                    }
-                    if let Some(ti) = self.grid.get(ix * self.ny).copied().flatten() {
-                        headers.push(self.trace_headers[ti].clone());
-                    } else {
-                        headers.push(TraceHeader::default());
-                    }
-                }
-                Slice2D {
-                    cols,
-                    rows,
-                    data,
-                    col_labels,
-                    headers,
-                    row_start_ms: self.xline_values.first().copied().unwrap_or(1) as f32,
-                    row_step_ms: 1.0,
-                    is_time_slice: true,
-                    col_axis_title: "Inline".to_string(),
-                    row_axis_title: "Crossline".to_string(),
-                }
-            }
-            SliceAxis::ArbitraryCut => {
-                let cols = self.nx.max(self.ny).max(48);
-                let rows = self.nz;
-                let mut data = Vec::with_capacity(cols * rows);
-                let mut col_labels = Vec::with_capacity(cols);
-                let mut headers = Vec::with_capacity(cols);
-
-                let az = cut_az_deg.to_radians();
-                let dip = cut_dip_deg.to_radians();
-                let dir_x = az.cos();
-                let dir_y = az.sin();
-                let norm_x = -dir_y;
-                let norm_y = dir_x;
-                let off = cut_offset.clamp(-0.45, 0.45);
-                let dip_shift = dip.tan() * 0.35;
-
-                for c in 0..cols {
-                    let s = (c as f32 / (cols.saturating_sub(1).max(1) as f32)) - 0.5;
-                    col_labels.push(c as i32 + 1);
-                    let u_base = 0.5 + s * dir_x + off * norm_x;
-                    let v_base = 0.5 + s * dir_y + off * norm_y;
-                    let ix_near = (u_base.clamp(0.0, 1.0) * (self.nx.saturating_sub(1) as f32)).round() as usize;
-                    let iy_near = (v_base.clamp(0.0, 1.0) * (self.ny.saturating_sub(1) as f32)).round() as usize;
-                    let hdr = self
-                        .grid
-                        .get(ix_near * self.ny + iy_near)
-                        .copied()
-                        .flatten()
-                        .map(|ti| self.trace_headers[ti].clone())
-                        .unwrap_or_default();
-                    headers.push(hdr);
-
-                    for r in 0..rows {
-                        let w = r as f32 / (rows.saturating_sub(1).max(1) as f32);
-                        let u = u_base + (w - 0.5) * dip_shift * norm_x;
-                        let v = v_base + (w - 0.5) * dip_shift * norm_y;
-                        let val = if (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) {
-                            self.sample_trilinear(u, v, w)
-                        } else {
-                            0.0
-                        };
-                        data.push(val);
-                    }
-                }
-                Slice2D {
-                    cols,
-                    rows,
-                    data,
-                    col_labels,
-                    headers,
-                    row_start_ms: self.t0_ms,
-                    row_step_ms: self.dt_ms,
-                    is_time_slice: false,
-                    col_axis_title: "Cut Trace".to_string(),
-                    row_axis_title: "Z".to_string(),
-                }
-            }
-        }
-    }
-
-    pub fn load_from_file(path: &Path) -> Result<Self, String> {
-        let file = File::open(path).map_err(|e| format!("Failed to open file: {e}"))?;
-        let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
-        if file_len < 3600 {
-            return Err("File is smaller than 3600-byte SEG-Y header.".to_string());
-        }
-        let mut reader = BufReader::new(file);
-
-        let mut ebcdic_buf = [0u8; 3200];
-        reader
-            .read_exact(&mut ebcdic_buf)
-            .map_err(|e| format!("Failed to read EBCDIC header: {e}"))?;
-        let ebcdic_text = ebcdic_to_ascii(&ebcdic_buf);
-
-        let mut bin_buf = [0u8; 400];
-        reader
-            .read_exact(&mut bin_buf)
-            .map_err(|e| format!("Failed to read binary header: {e}"))?;
-        let bin_header = BinaryHeader::from_bytes(bin_buf);
-
-        let ns = (bin_header.samples_per_trace.max(1)) as usize;
-        let dt_us = if bin_header.sample_interval_us > 0 {
-            bin_header.sample_interval_us as f32
-        } else {
-            2000.0
-        };
-        let dt_ms = dt_us / 1000.0;
-        let fmt = bin_header.data_sample_format;
-        let bytes_per_sample = match fmt {
-            1 | 2 | 5 => 4usize,
-            3 => 2usize,
-            8 => 1usize,
-            _ => return Err(format!("Unsupported SEG-Y sample format code: {fmt}")),
-        };
-
-        let trace_bytes = 240 + ns * bytes_per_sample;
-        let est_traces = ((file_len - 3600) as usize) / trace_bytes;
-
-        let mut trace_headers = Vec::with_capacity(est_traces);
-        let mut samples = Vec::with_capacity(est_traces * ns);
-        let mut th_buf = [0u8; 240];
-        let mut data_buf = vec![0u8; ns * bytes_per_sample];
-
-        while reader.read_exact(&mut th_buf).is_ok() {
-            if reader.read_exact(&mut data_buf).is_err() {
-                break;
-            }
-            let th = TraceHeader::from_bytes(th_buf);
-            trace_headers.push(th);
-            match fmt {
-                1 => {
-                    for chunk in data_buf.chunks_exact(4) {
-                        let u = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-                        samples.push(ibm_to_ieee(u));
-                    }
-                }
-                2 => {
-                    for chunk in data_buf.chunks_exact(4) {
-                        samples.push(i32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as f32);
-                    }
-                }
-                3 => {
-                    for chunk in data_buf.chunks_exact(2) {
-                        samples.push(i16::from_be_bytes([chunk[0], chunk[1]]) as f32);
-                    }
-                }
-                5 => {
-                    for chunk in data_buf.chunks_exact(4) {
-                        samples.push(f32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
-                    }
-                }
-                8 => {
-                    for &b in &data_buf {
-                        samples.push((b as i8) as f32);
-                    }
-                }
-                _ => unreachable!(),
-            }
-        }
-
-        if trace_headers.is_empty() {
-            return Err("No traces found in SEG-Y file.".to_string());
-        }
-
-        let t0_ms = trace_headers[0].delay_recording_ms as f32;
+    pub fn open_out_of_core(
+        path: &Path,
+        io_mode: LocalIoMode,
+        cache: &Arc<CacheManager>,
+    ) -> Result<Self, String> {
+        let store = open_local_store(path, io_mode)?;
         let name = path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("dataset.sgy")
             .to_string();
+        let src = Arc::new(SegyOutOfCoreSource::open(store, name, cache.clone())?);
+        Ok(Self::from_source(src, Some(path.to_path_buf())))
+    }
 
-        let n_traces = trace_headers.len();
-        let mut vol = Self {
-            name,
-            file_path: Some(path.to_path_buf()),
-            ebcdic_text,
-            bin_header,
-            trace_headers,
-            samples,
-            n_traces,
-            nz: ns,
-            nx: 1,
-            ny: n_traces,
-            inline_values: vec![1],
-            xline_values: Vec::new(),
-            grid: Vec::new(),
-            dt_ms,
-            t0_ms,
-            is_3d: false,
-            min_amp: -1.0,
-            max_amp: 1.0,
-            rms_amp: 0.0,
-            gain: 1.0,
-            custom_clip: false,
-            clip_min: -1.0,
-            clip_max: 1.0,
-            visible: true,
-            accent_color: [0x00, 0x4C, 0x97],
-        };
-        vol.build_grid();
-        vol.recompute_stats();
-        Ok(vol)
+    #[allow(dead_code)]
+    pub fn load_from_file(path: &Path) -> Result<Self, String> {
+        let cache = CacheManager::new_default();
+        Self::open_out_of_core(path, LocalIoMode::Auto, &cache)
+    }
+
+    pub fn refresh_metadata(&mut self) {
+        let meta = self.source.metadata();
+        self.nx = meta.nx;
+        self.ny = meta.ny;
+        self.inline_values = meta.inline_values;
+        self.xline_values = meta.xline_values;
+        self.is_3d = meta.is_3d;
+        self.geometry_status = meta.geometry_status;
+    }
+
+    pub fn backend_label(&self) -> &'static str {
+        self.source.backend_label()
+    }
+
+    pub fn geometry_status(&self) -> GeometryStatus {
+        self.source.geometry_status()
+    }
+
+    pub fn read_trace(&self, trace_idx: usize) -> Result<(TraceHeader, Vec<f32>), String> {
+        self.source.read_trace(trace_idx)
+    }
+
+    pub fn read_trace_headers_page(&self, start: usize, count: usize) -> Result<Vec<TraceHeader>, String> {
+        self.source.read_trace_headers_page(start, count)
+    }
+
+    pub fn extract_slice(
+        &self,
+        axis: SliceAxis,
+        index: usize,
+        cut_az_deg: f32,
+        cut_dip_deg: f32,
+        cut_offset: f32,
+    ) -> Slice2D {
+        self.source
+            .read_slice_sync(axis, index, cut_az_deg, cut_dip_deg, cut_offset)
+            .unwrap_or_else(|_| Slice2D {
+                cols: 1,
+                rows: self.nz.max(1),
+                data: vec![0.0; self.nz.max(1)],
+                col_labels: vec![1],
+                headers: vec![TraceHeader::default()],
+                row_start_ms: self.t0_ms,
+                row_step_ms: self.dt_ms,
+                is_time_slice: axis == SliceAxis::TimeSlice,
+                col_axis_title: "Trace".to_string(),
+                row_axis_title: "Z".to_string(),
+            })
     }
 
     pub fn save_to_file(&self, path: &Path) -> Result<(), String> {
@@ -819,19 +530,23 @@ impl SeismicVolume {
             .write_all(&bin.raw)
             .map_err(|e| format!("Write binary header error: {e}"))?;
 
-        for (ti, th) in self.trace_headers.iter().enumerate() {
-            let mut th_copy = th.clone();
+        for ti in 0..self.n_traces {
+            let (mut th_copy, tr_samples) = self.source.read_trace(ti)?;
             th_copy.sample_count = self.nz as i16;
             th_copy.sample_interval_us = bin.sample_interval_us;
             th_copy.sync_to_raw();
             writer
                 .write_all(&th_copy.raw)
                 .map_err(|e| format!("Write trace header error: {e}"))?;
-            let start = ti * self.nz;
-            for &v in &self.samples[start..start + self.nz] {
+            for &v in tr_samples.iter().take(self.nz) {
                 writer
                     .write_all(&v.to_be_bytes())
                     .map_err(|e| format!("Write sample error: {e}"))?;
+            }
+            for _ in tr_samples.len()..self.nz {
+                writer
+                    .write_all(&0.0f32.to_be_bytes())
+                    .map_err(|e| format!("Write sample padding error: {e}"))?;
             }
         }
         writer.flush().map_err(|e| format!("Flush error: {e}"))?;
@@ -945,36 +660,18 @@ impl SeismicVolume {
         ]
         .join("\n");
 
-        let mut vol = Self {
-            name: "demo_3d_cube.sgy".to_string(),
-            file_path: None,
+        let src = Arc::new(MemoryVolumeSource::new(
+            "demo_3d_cube.sgy".to_string(),
+            "memory://demo_3d_cube.sgy".to_string(),
             ebcdic_text,
             bin_header,
             trace_headers,
             samples,
-            n_traces,
             nz,
-            nx,
-            ny,
-            inline_values: Vec::new(),
-            xline_values: Vec::new(),
-            grid: Vec::new(),
             dt_ms,
-            t0_ms: 0.0,
-            is_3d: true,
-            min_amp: -1.0,
-            max_amp: 1.0,
-            rms_amp: 0.3,
-            gain: 1.0,
-            custom_clip: false,
-            clip_min: -1.0,
-            clip_max: 1.0,
-            visible: true,
-            accent_color: [0x00, 0x4C, 0x97],
-        };
-        vol.build_grid();
-        vol.recompute_stats();
-        vol
+            0.0,
+        ));
+        Self::from_source(src, None)
     }
 
     /// Generate a 2D pre-stack CDP gather with NMO hyperbolas.
@@ -1039,34 +736,19 @@ impl SeismicVolume {
         bin_header.samples_per_trace = nz as i16;
         bin_header.sync_to_raw();
 
-        let mut vol = Self {
-            name: "cdp_gather_2d.sgy".to_string(),
-            file_path: None,
-            ebcdic_text: "C 1 2D PRE-STACK CDP GATHER (96 TRACES, 2.0 MS)".to_string(),
+        let src = Arc::new(MemoryVolumeSource::new(
+            "cdp_gather_2d.sgy".to_string(),
+            "memory://cdp_gather_2d.sgy".to_string(),
+            "C 1 2D PRE-STACK CDP GATHER (96 TRACES, 2.0 MS)".to_string(),
             bin_header,
             trace_headers,
             samples,
-            n_traces,
             nz,
-            nx: 1,
-            ny: n_traces,
-            inline_values: vec![1],
-            xline_values: (1..=n_traces as i32).collect(),
-            grid: (0..n_traces).map(Some).collect(),
             dt_ms,
-            t0_ms: 0.0,
-            is_3d: false,
-            min_amp: -1.0,
-            max_amp: 1.0,
-            rms_amp: 0.3,
-            gain: 1.0,
-            custom_clip: false,
-            clip_min: -1.0,
-            clip_max: 1.0,
-            visible: true,
-            accent_color: [0xEB, 0x69, 0x1E],
-        };
-        vol.recompute_stats();
+            0.0,
+        ));
+        let mut vol = Self::from_source(src, None);
+        vol.accent_color = [0xEB, 0x69, 0x1E];
         vol
     }
 
@@ -1195,35 +877,19 @@ impl SeismicVolume {
             dt_ms
         );
 
-        let mut vol = Self {
-            name: format!("vp_iter_{iter:03}.sgy"),
-            file_path: None,
+        let src = Arc::new(MemoryVolumeSource::new(
+            format!("vp_iter_{iter:03}.sgy"),
+            format!("memory://vp_iter_{iter:03}.sgy"),
             ebcdic_text,
             bin_header,
             trace_headers,
             samples,
-            n_traces,
             nz,
-            nx,
-            ny,
-            inline_values: Vec::new(),
-            xline_values: Vec::new(),
-            grid: Vec::new(),
             dt_ms,
-            t0_ms: 0.0,
-            is_3d: true,
-            min_amp: 1450.0,
-            max_amp: 5200.0,
-            rms_amp: 2800.0,
-            gain: 1.0,
-            custom_clip: false,
-            clip_min: 1450.0,
-            clip_max: 5200.0,
-            visible: true,
-            accent_color: [0x1E, 0x88, 0xE5],
-        };
-        vol.build_grid();
-        vol.recompute_stats();
+            0.0,
+        ));
+        let mut vol = Self::from_source(src, None);
+        vol.accent_color = [0x1E, 0x88, 0xE5];
         vol
     }
 }
@@ -1241,12 +907,14 @@ mod tests {
         assert!(v0.is_3d && v11.is_3d);
         assert_eq!((v0.nx, v0.ny, v0.nz), (32, 32, 128));
         assert!(v0.min_amp >= 1400.0 && v11.max_amp <= 5200.0);
-        let max_diff = v0
-            .samples
-            .iter()
-            .zip(v11.samples.iter())
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0_f32, f32::max);
+        let mut max_diff = 0.0_f32;
+        for ti in (0..v0.n_traces).step_by(16) {
+            let (_, t0) = v0.read_trace(ti).unwrap();
+            let (_, t11) = v11.read_trace(ti).unwrap();
+            for (a, b) in t0.iter().zip(t11.iter()) {
+                max_diff = max_diff.max((a - b).abs());
+            }
+        }
         assert!(max_diff > 400.0, "expected substantial FWI velocity evolution: {max_diff}");
     }
 }

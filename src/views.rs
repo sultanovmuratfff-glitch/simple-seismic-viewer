@@ -1,8 +1,9 @@
 use crate::cube3d::Cube3DState;
 use crate::dsp::{compute_amplitude_spectrum, resample_volume};
-use crate::segy::{SeismicVolume, SliceAxis};
+use crate::segy::{SeismicVolume, SliceAxis, TraceHeader};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, RichText, Stroke, Vec2};
 
+#[allow(dead_code)]
 pub fn render_location_map(
     ui: &mut egui::Ui,
     rect: Rect,
@@ -15,7 +16,7 @@ pub fn render_location_map(
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, Color32::WHITE);
 
-    if vol.trace_headers.is_empty() {
+    if vol.n_traces == 0 {
         painter.text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
@@ -26,11 +27,16 @@ pub fn render_location_map(
         return;
     }
 
+    let sample_hdrs = vol.read_trace_headers_page(0, vol.n_traces.min(2500)).unwrap_or_default();
+    if sample_hdrs.is_empty() {
+        return;
+    }
+
     let mut min_x = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
     let mut min_y = f64::INFINITY;
     let mut max_y = f64::NEG_INFINITY;
-    for h in &vol.trace_headers {
+    for h in &sample_hdrs {
         let (x, y) = h.scaled_xy();
         if x < min_x { min_x = x; }
         if x > max_x { max_x = x; }
@@ -46,7 +52,7 @@ pub fn render_location_map(
         map_rect,
         4.0,
         Color32::from_rgb(250, 251, 253),
-        Stroke::new(1.0, Color32::from_rgb(218, 222, 230)),
+        Stroke::new(1.0_f32, Color32::from_rgb(218, 222, 230)),
     );
 
     let to_screen = |x: f64, y: f64| -> Pos2 {
@@ -58,49 +64,51 @@ pub fn render_location_map(
         )
     };
 
-    // Draw survey trace points (subsampled if huge)
-    let step = (vol.trace_headers.len() / 2500).max(1);
     let pt_col = Color32::from_rgba_unmultiplied(120, 140, 170, 150);
-    for h in vol.trace_headers.iter().step_by(step) {
+    for h in &sample_hdrs {
         let (x, y) = h.scaled_xy();
         painter.circle_filled(to_screen(x, y), 2.0, pt_col);
     }
 
     // Highlight active Inline
     if vol.is_3d && inline_idx < vol.nx {
-        let mut pts = Vec::new();
-        for iy in 0..vol.ny {
-            if let Some(ti) = vol.grid[inline_idx * vol.ny + iy] {
-                let (x, y) = vol.trace_headers[ti].scaled_xy();
-                pts.push(to_screen(x, y));
-            }
-        }
+        let il_slice = vol.extract_slice(SliceAxis::Inline, inline_idx, 0.0, 0.0, 0.0);
+        let pts: Vec<Pos2> = il_slice
+            .headers
+            .iter()
+            .map(|h| {
+                let (x, y) = h.scaled_xy();
+                to_screen(x, y)
+            })
+            .collect();
         if pts.len() >= 2 {
             let col = if active_axis == SliceAxis::Inline {
                 Color32::from_rgb(0, 76, 151)
             } else {
                 Color32::from_rgba_unmultiplied(0, 76, 151, 110)
             };
-            painter.add(egui::Shape::line(pts, Stroke::new(2.2, col)));
+            painter.add(egui::Shape::line(pts, Stroke::new(2.2_f32, col)));
         }
     }
 
     // Highlight active Crossline
     if vol.is_3d && xline_idx < vol.ny {
-        let mut pts = Vec::new();
-        for ix in 0..vol.nx {
-            if let Some(ti) = vol.grid[ix * vol.ny + xline_idx] {
-                let (x, y) = vol.trace_headers[ti].scaled_xy();
-                pts.push(to_screen(x, y));
-            }
-        }
+        let xl_slice = vol.extract_slice(SliceAxis::Crossline, xline_idx, 0.0, 0.0, 0.0);
+        let pts: Vec<Pos2> = xl_slice
+            .headers
+            .iter()
+            .map(|h| {
+                let (x, y) = h.scaled_xy();
+                to_screen(x, y)
+            })
+            .collect();
         if pts.len() >= 2 {
             let col = if active_axis == SliceAxis::Crossline {
                 Color32::from_rgb(0, 76, 151)
             } else {
                 Color32::from_rgba_unmultiplied(0, 76, 151, 110)
             };
-            painter.add(egui::Shape::line(pts, Stroke::new(2.2, col)));
+            painter.add(egui::Shape::line(pts, Stroke::new(2.2_f32, col)));
         }
     }
 
@@ -118,7 +126,7 @@ pub fn render_location_map(
         let v1 = (0.5 + 0.5 * dir_y + off * norm_y) as f64;
         let p0 = to_screen(min_x + u0 * dx, min_y + v0 * dy);
         let p1 = to_screen(min_x + u1 * dx, min_y + v1 * dy);
-        painter.line_segment([p0, p1], Stroke::new(2.6, Color32::from_rgb(235, 105, 30)));
+        painter.line_segment([p0, p1], Stroke::new(2.6_f32, Color32::from_rgb(235, 105, 30)));
     }
 
     // Labels
@@ -133,7 +141,7 @@ pub fn render_location_map(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(dead_code, clippy::too_many_arguments)]
 pub fn render_spectrum_and_dsp(
     ui: &mut egui::Ui,
     vol: &mut SeismicVolume,
@@ -221,27 +229,23 @@ pub fn render_spectrum_and_dsp(
                 spec_rect,
                 4.0,
                 Color32::WHITE,
-                Stroke::new(1.0, Color32::from_rgb(214, 220, 230)),
+                Stroke::new(1.0_f32, Color32::from_rgb(214, 220, 230)),
             );
 
-            // Gather up to 24 traces from active inline
+            // Gather up to 24 traces from active inline via out-of-core slice
+            let sl = vol.extract_slice(SliceAxis::Inline, inline_idx, 0.0, 0.0, 0.0);
             let mut tr_refs: Vec<&[f32]> = Vec::new();
-            let ix = inline_idx.min(vol.nx.saturating_sub(1));
-            for iy in 0..vol.ny.min(24) {
-                if let Some(ti) = vol.grid.get(ix * vol.ny + iy).copied().flatten() {
-                    let s = ti * vol.nz;
-                    tr_refs.push(&vol.samples[s..s + vol.nz]);
-                }
+            for c in 0..sl.cols.min(24) {
+                let s = c * sl.rows;
+                tr_refs.push(&sl.data[s..s + sl.rows]);
             }
             let spec = compute_amplitude_spectrum(&tr_refs, vol.dt_ms);
 
-            // Also raw spectrum if filtered
+            let raw_sl = raw_vol.extract_slice(SliceAxis::Inline, inline_idx, 0.0, 0.0, 0.0);
             let mut raw_refs: Vec<&[f32]> = Vec::new();
-            for iy in 0..raw_vol.ny.min(24) {
-                if let Some(ti) = raw_vol.grid.get(ix * raw_vol.ny + iy).copied().flatten() {
-                    let s = ti * raw_vol.nz;
-                    raw_refs.push(&raw_vol.samples[s..s + raw_vol.nz]);
-                }
+            for c in 0..raw_sl.cols.min(24) {
+                let s = c * raw_sl.rows;
+                raw_refs.push(&raw_sl.data[s..s + raw_sl.rows]);
             }
             let raw_spec = compute_amplitude_spectrum(&raw_refs, raw_vol.dt_ms);
 
@@ -254,7 +258,7 @@ pub fn render_spectrum_and_dsp(
                 let y = inner.top() + v * inner.height();
                 painter.line_segment(
                     [Pos2::new(inner.left(), y), Pos2::new(inner.right(), y)],
-                    Stroke::new(1.0, Color32::from_rgb(235, 238, 244)),
+                    Stroke::new(1.0_f32, Color32::from_rgb(235, 238, 244)),
                 );
                 painter.text(
                     Pos2::new(inner.left() - 6.0, y),
@@ -303,12 +307,27 @@ pub fn render_headers_view(
     ui: &mut egui::Ui,
     vol: &mut SeismicVolume,
     selected_trace: &mut Option<usize>,
+    trace_page: &mut usize,
+    cached_trace: &mut Option<(u64, usize, TraceHeader, Vec<f32>)>,
     status_msg: &mut String,
 ) {
+    const PAGE_SIZE: usize = 100;
+    let total_pages = vol.n_traces.max(1).div_ceil(PAGE_SIZE);
+    *trace_page = (*trace_page).min(total_pages.saturating_sub(1));
+
     let n_cols = if selected_trace.is_some() { 3 } else { 2 };
     ui.columns(n_cols, |cols| {
         cols[0].group(|ui| {
-            ui.heading("EBCDIC Textual Header (3200 bytes)");
+            ui.horizontal(|ui| {
+                ui.heading("EBCDIC Textual Header");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("{} · {}", vol.backend_label(), vol.geometry_status().label()))
+                            .size(10.5)
+                            .color(Color32::from_rgb(0, 76, 151)),
+                    );
+                });
+            });
             egui::ScrollArea::vertical()
                 .id_salt("ebcdic_scroll")
                 .max_height(260.0)
@@ -351,18 +370,41 @@ pub fn render_headers_view(
         });
 
         cols[1].group(|ui| {
-            ui.heading(format!("Trace Headers ({} traces)", vol.trace_headers.len()));
-            ui.label(RichText::new("Click a trace row to view its sample values").size(10.5).color(Color32::GRAY));
+            let page_start = *trace_page * PAGE_SIZE;
+            ui.horizontal(|ui| {
+                ui.heading(format!("Trace Headers ({} traces)", vol.n_traces));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("▶").on_hover_text("Next page").clicked() && *trace_page + 1 < total_pages {
+                        *trace_page += 1;
+                    }
+                    ui.label(
+                        RichText::new(format!("Page {}/{}", *trace_page + 1, total_pages))
+                            .size(11.0),
+                    );
+                    if ui.small_button("◀").on_hover_text("Previous page").clicked() && *trace_page > 0 {
+                        *trace_page -= 1;
+                    }
+                });
+            });
+            ui.label(
+                RichText::new("Out-of-core paged view — click a trace row to load & inspect its samples")
+                    .size(10.5)
+                    .color(Color32::GRAY),
+            );
+            let page_hdrs = vol
+                .read_trace_headers_page(page_start, PAGE_SIZE)
+                .unwrap_or_default();
             egui::ScrollArea::both()
                 .id_salt("trace_hdr_scroll")
                 .max_height(520.0)
                 .show(ui, |ui| {
                 egui::Grid::new("trace_hdr_table").striped(true).show(ui, |ui| {
-                    for h in ["Seq", "Inline", "Xline", "CDP", "Offset", "CDP_X", "CDP_Y", "Elev"] {
+                    for h in ["#", "Seq", "Inline", "Xline", "CDP", "Offset", "CDP_X", "CDP_Y", "Elev"] {
                         ui.strong(h);
                     }
                     ui.end_row();
-                    for (ti, th) in vol.trace_headers.iter().take(100).enumerate() {
+                    for (local_i, th) in page_hdrs.iter().enumerate() {
+                        let ti = page_start + local_i;
                         let is_sel = *selected_trace == Some(ti);
                         let fmt_cell = |v: i32| {
                             let txt = format!("{}", v);
@@ -372,6 +414,9 @@ pub fn render_headers_view(
                                 RichText::new(txt)
                             }
                         };
+                        if ui.selectable_label(is_sel, fmt_cell(ti as i32)).clicked() {
+                            *selected_trace = if is_sel { None } else { Some(ti) };
+                        }
                         if ui.selectable_label(is_sel, fmt_cell(th.trace_seq_line)).clicked() {
                             *selected_trace = if is_sel { None } else { Some(ti) };
                         }
@@ -404,46 +449,55 @@ pub fn render_headers_view(
 
         if let Some(ti) = *selected_trace {
             if ti < vol.n_traces && cols.len() > 2 {
-                cols[2].group(|ui| {
-                    let th = &vol.trace_headers[ti];
-                    ui.horizontal(|ui| {
-                        ui.heading(format!("Trace #{} Values", th.trace_seq_line));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("×").on_hover_text("Close trace values").clicked() {
-                                *selected_trace = None;
-                            }
-                        });
-                    });
-                    ui.label(
-                        RichText::new(format!(
-                            "IL {}  |  XL {}  |  CDP {}  |  Offset {}  |  Samples: {}",
-                            th.inline_no, th.crossline_no, th.cdp, th.offset, vol.nz
-                        ))
-                        .size(11.0)
-                        .color(Color32::from_rgb(70, 80, 95)),
-                    );
-                    ui.separator();
-                    let start = ti * vol.nz;
-                    let end = (start + vol.nz).min(vol.samples.len());
-                    egui::ScrollArea::vertical()
-                        .id_salt(("trace_vals_scroll", ti))
-                        .max_height(500.0)
-                        .show(ui, |ui| {
-                            egui::Grid::new("trace_vals_grid").striped(true).num_columns(3).show(ui, |ui| {
-                                ui.strong("Sample");
-                                ui.strong("Z");
-                                ui.strong("Amplitude");
-                                ui.end_row();
-                                for (si, &val) in vol.samples[start..end].iter().enumerate() {
-                                    let t_ms = vol.t0_ms + (si as f32) * vol.dt_ms;
-                                    ui.label(format!("{si}"));
-                                    ui.label(format!("{t_ms:.2}"));
-                                    ui.label(RichText::new(format!("{val:.6}")).monospace());
-                                    ui.end_row();
+                let vol_id = vol.source.id();
+                let need_load = match cached_trace {
+                    Some((cid, cti, _, _)) => *cid != vol_id || *cti != ti,
+                    None => true,
+                };
+                if need_load {
+                    if let Ok((th, samps)) = vol.read_trace(ti) {
+                        *cached_trace = Some((vol_id, ti, th, samps));
+                    }
+                }
+                if let Some((_, _, ref th, ref samps)) = *cached_trace {
+                    cols[2].group(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.heading(format!("Trace #{} Values", th.trace_seq_line));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button("×").on_hover_text("Close trace values").clicked() {
+                                    *selected_trace = None;
                                 }
                             });
                         });
-                });
+                        ui.label(
+                            RichText::new(format!(
+                                "IL {}  |  XL {}  |  CDP {}  |  Offset {}  |  Samples: {}",
+                                th.inline_no, th.crossline_no, th.cdp, th.offset, vol.nz
+                            ))
+                            .size(11.0)
+                            .color(Color32::from_rgb(70, 80, 95)),
+                        );
+                        ui.separator();
+                        egui::ScrollArea::vertical()
+                            .id_salt(("trace_vals_scroll", ti))
+                            .max_height(500.0)
+                            .show(ui, |ui| {
+                                egui::Grid::new("trace_vals_grid").striped(true).num_columns(3).show(ui, |ui| {
+                                    ui.strong("Sample");
+                                    ui.strong("Z");
+                                    ui.strong("Amplitude");
+                                    ui.end_row();
+                                    for (si, &val) in samps.iter().enumerate() {
+                                        let t_ms = vol.t0_ms + (si as f32) * vol.dt_ms;
+                                        ui.label(format!("{si}"));
+                                        ui.label(format!("{t_ms:.2}"));
+                                        ui.label(RichText::new(format!("{val:.6}")).monospace());
+                                        ui.end_row();
+                                    }
+                                });
+                            });
+                    });
+                }
             }
         }
     });

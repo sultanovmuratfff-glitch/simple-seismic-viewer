@@ -1,4 +1,7 @@
+use std::sync::Arc;
+
 use crate::segy::SeismicVolume;
+use crate::segy_ooc::MemoryVolumeSource;
 use rustfft::{num_complex::Complex, FftPlanner};
 
 /// Gaussian decay constant for Gaussian-weighted AGC.
@@ -575,35 +578,43 @@ pub fn resample_volume(vol: &SeismicVolume, new_dt_ms: f32) -> SeismicVolume {
     let total_ms = (vol.nz.saturating_sub(1) as f32) * vol.dt_ms;
     let new_nz = ((total_ms / new_dt_ms).floor() as usize + 1).max(2);
     let mut new_samples = Vec::with_capacity(vol.n_traces * new_nz);
+    let mut trace_headers = Vec::with_capacity(vol.n_traces);
+    let mut bin_header = vol.bin_header.clone();
+    bin_header.sample_interval_us = (new_dt_ms * 1000.0).round() as i16;
+    bin_header.samples_per_trace = new_nz as i16;
+    bin_header.sync_to_raw();
 
     for ti in 0..vol.n_traces {
-        let base = ti * vol.nz;
-        let tr = &vol.samples[base..base + vol.nz];
+        let (mut th, tr) = vol
+            .read_trace(ti)
+            .unwrap_or_else(|_| (crate::segy::TraceHeader::default(), vec![0.0; vol.nz]));
+        th.sample_count = new_nz as i16;
+        th.sample_interval_us = bin_header.sample_interval_us;
+        th.sync_to_raw();
+        trace_headers.push(th);
         for iz in 0..new_nz {
             let t_ms = iz as f32 * new_dt_ms;
             let f_idx = t_ms / vol.dt_ms;
-            let i0 = (f_idx.floor() as usize).min(vol.nz.saturating_sub(1));
-            let i1 = (i0 + 1).min(vol.nz.saturating_sub(1));
+            let i0 = (f_idx.floor() as usize).min(tr.len().saturating_sub(1));
+            let i1 = (i0 + 1).min(tr.len().saturating_sub(1));
             let frac = (f_idx - i0 as f32).clamp(0.0, 1.0);
             let v = tr[i0] * (1.0 - frac) + tr[i1] * frac;
             new_samples.push(v);
         }
     }
 
-    let mut out = vol.clone();
-    out.nz = new_nz;
-    out.dt_ms = new_dt_ms;
-    out.samples = new_samples;
-    out.bin_header.sample_interval_us = (new_dt_ms * 1000.0).round() as i16;
-    out.bin_header.samples_per_trace = new_nz as i16;
-    out.bin_header.sync_to_raw();
-    for th in &mut out.trace_headers {
-        th.sample_count = new_nz as i16;
-        th.sample_interval_us = out.bin_header.sample_interval_us;
-        th.sync_to_raw();
-    }
-    out.recompute_stats();
-    out
+    let src = Arc::new(MemoryVolumeSource::new(
+        vol.name.clone(),
+        format!("memory://resampled/{}", vol.name),
+        vol.ebcdic_text.clone(),
+        bin_header,
+        trace_headers,
+        new_samples,
+        new_nz,
+        new_dt_ms,
+        vol.t0_ms,
+    ));
+    SeismicVolume::from_source(src, vol.file_path.clone())
 }
 
 #[cfg(test)]

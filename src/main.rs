@@ -1,23 +1,34 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod cache;
 mod config;
 mod cube3d;
+mod derived;
 mod dsp;
 mod segy;
+mod segy_ooc;
 mod seismic2d;
 mod series4d;
+mod storage;
 mod views;
 
+use cache::CacheManager;
 use config::{AppConfig, FolderConfig, SavedSeries4D, SavedWindow, SavedWindowObject, SavedWorkspace};
-use cube3d::{render_cube_3d, Cube3DState};
+use cube3d::{render_cube_3d, Cube3DSlices, Cube3DState};
+use derived::{DiffMetric, LazyDerivedSource};
 use dsp::{apply_bandpass, apply_rms_agc, compute_trace_fft, BlendMode, ClipMode, Colormap};
 use eframe::egui::{self, Color32, FontId, Key, Pos2, Rect, RichText, Stroke, Vec2};
-use segy::{SeismicVolume, Slice2D, SliceAxis};
+use segy::{SeismicVolume, Slice2D, SliceAxis, TraceHeader};
 use seismic2d::{render_seismic_2d, LayerRenderInput, Seismic2DState, Trace1DState};
 use series4d::Series4D;
 use std::collections::{hash_map::DefaultHasher, HashMap};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use storage::{
+    GeometryStatus, IndexJobHandle, LocalIoMode, SliceRequestKey, SliceScheduler, SliceSlotId,
+};
 
 #[cfg(target_os = "macos")]
 struct MacMenuBar {
@@ -47,6 +58,7 @@ struct MacMenuBar {
     op_cut_plane_id: muda::MenuId,
     diff_id: muda::MenuId,
     anim_4d_id: muda::MenuId,
+    cache_id: muda::MenuId,
     help_id: muda::MenuId,
 }
 
@@ -133,7 +145,13 @@ impl MacMenuBar {
         let tools_menu = muda::Submenu::new("Tools", true);
         let anim_4d_item = muda::MenuItem::new("4D Animation...", true, None);
         let diff_item = muda::MenuItem::new("Difference / Norm...", true, None);
-        let _ = tools_menu.append_items(&[&anim_4d_item, &diff_item]);
+        let cache_item = muda::MenuItem::new("Cache & Storage...", true, None);
+        let _ = tools_menu.append_items(&[
+            &anim_4d_item,
+            &diff_item,
+            &muda::PredefinedMenuItem::separator(),
+            &cache_item,
+        ]);
 
         let help_menu = muda::Submenu::new("Help", true);
         let help_item = muda::MenuItem::new("Shortcuts & Trackpad Gestures", true, None);
@@ -168,6 +186,7 @@ impl MacMenuBar {
             op_cut_plane_id: op_cut_plane.id().clone(),
             diff_id: diff_item.id().clone(),
             anim_4d_id: anim_4d_item.id().clone(),
+            cache_id: cache_item.id().clone(),
             help_id: help_item.id().clone(),
         }
     }
@@ -435,27 +454,6 @@ enum WorkspaceMode {
     Headers,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum DiffMetric {
-    Raw,
-    Abs,
-    TraceL1,
-    TraceL2,
-    TraceRms,
-}
-
-impl DiffMetric {
-    fn label(self) -> &'static str {
-        match self {
-            DiffMetric::Raw => "Raw (A - B)",
-            DiffMetric::Abs => "Abs |A - B|",
-            DiffMetric::TraceL1 => "Per-Trace L1",
-            DiffMetric::TraceL2 => "Per-Trace L2",
-            DiffMetric::TraceRms => "Per-Trace RMS",
-        }
-    }
-}
-
 #[derive(Clone)]
 struct WindowObject {
     vol_idx: usize,
@@ -514,6 +512,7 @@ struct ViewportWindow {
     state_3d: Cube3DState,
     scrubber_4d: Scrubber4DState,
     cached_slices: HashMap<usize, (u64, Slice2D)>,
+    last_valid_slices: HashMap<usize, Slice2D>,
 }
 
 impl ViewportWindow {
@@ -535,6 +534,7 @@ impl ViewportWindow {
             state_3d: Cube3DState::default(),
             scrubber_4d: Scrubber4DState::default(),
             cached_slices: HashMap::new(),
+            last_valid_slices: HashMap::new(),
         }
     }
 
@@ -641,8 +641,15 @@ impl WorkspaceTab {
 }
 
 struct GViewerApp {
-    raw_volumes: Vec<SeismicVolume>,
-    proc_volumes: Vec<SeismicVolume>,
+    volumes: Vec<SeismicVolume>,
+    cache_manager: Arc<CacheManager>,
+    scheduler: SliceScheduler,
+    egui_ctx: egui::Context,
+    local_io_mode: LocalIoMode,
+    ram_budget_mb: usize,
+    disk_budget_mb: u64,
+    show_cache_window: bool,
+    index_jobs: HashMap<u64, IndexJobHandle>,
     series_4d: Vec<Series4D>,
     file_mtimes: HashMap<PathBuf, std::time::SystemTime>,
     data_gen: u64,
@@ -684,6 +691,8 @@ struct GViewerApp {
     last_saved_config_text: String,
 
     headers_selected_trace: Option<usize>,
+    headers_page: usize,
+    headers_cached_trace: Option<(u64, usize, TraceHeader, Vec<f32>)>,
     confirm_remove_win_obj: Option<(usize, usize, String)>,
     show_shortcuts: bool,
     status_msg: String,
@@ -738,8 +747,15 @@ impl GViewerApp {
         };
 
         let mut app = Self {
-            raw_volumes: Vec::new(),
-            proc_volumes: Vec::new(),
+            volumes: Vec::new(),
+            cache_manager: CacheManager::new_default(),
+            scheduler: SliceScheduler::new(),
+            egui_ctx: cc.egui_ctx.clone(),
+            local_io_mode: LocalIoMode::Auto,
+            ram_budget_mb: 1024,
+            disk_budget_mb: 10240,
+            show_cache_window: false,
+            index_jobs: HashMap::new(),
             series_4d: Vec::new(),
             file_mtimes: HashMap::new(),
             data_gen: 0,
@@ -781,6 +797,8 @@ impl GViewerApp {
             last_saved_config_text,
 
             headers_selected_trace: None,
+            headers_page: 0,
+            headers_cached_trace: None,
             confirm_remove_win_obj: None,
             show_shortcuts: false,
             status_msg: "Drop SEG-Y files onto any window or use File -> Open SEG-Y".to_string(),
@@ -829,7 +847,7 @@ impl GViewerApp {
                         .items
                         .iter()
                         .filter_map(|it| {
-                            self.proc_volumes.get(it.vol_idx).map(|v| SavedWindowObject {
+                            self.volumes.get(it.vol_idx).map(|v| SavedWindowObject {
                                 file_name: v.name.clone(),
                                 series_name: it.series_name.clone(),
                                 visible: it.visible,
@@ -913,12 +931,17 @@ impl GViewerApp {
     }
 
     fn reset_project_and_workspaces(&mut self) {
-        self.raw_volumes.clear();
-        self.proc_volumes.clear();
+        self.scheduler.cancel_all();
+        for (_, job) in self.index_jobs.drain() {
+            job.cancel.cancel();
+        }
+        self.volumes.clear();
         self.series_4d.clear();
         self.file_mtimes.clear();
         self.selected_proj_vol = None;
         self.headers_selected_trace = None;
+        self.headers_page = 0;
+        self.headers_cached_trace = None;
         self.confirm_remove_win_obj = None;
         self.anim_builder_frames.clear();
         self.anim_builder_editing = None;
@@ -999,7 +1022,7 @@ impl GViewerApp {
                 win.state_3d = swin.state_3d.clone();
                 win.items.clear();
                 for sobj in &swin.items {
-                    if let Some(vidx) = self.proc_volumes.iter().position(|v| v.name == sobj.file_name) {
+                    if let Some(vidx) = self.volumes.iter().position(|v| v.name == sobj.file_name) {
                         let sname = sobj
                             .series_name
                             .as_ref()
@@ -1053,7 +1076,7 @@ impl GViewerApp {
     fn resolve_series_4d(&mut self) {
         let prev_counts: HashMap<String, usize> =
             self.series_4d.iter().map(|s| (s.name.clone(), s.frames.len())).collect();
-        let names: Vec<String> = self.proc_volumes.iter().map(|v| v.name.clone()).collect();
+        let names: Vec<String> = self.volumes.iter().map(|v| v.name.clone()).collect();
         let name_refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
         for s in &mut self.series_4d {
             s.resolve(&name_refs);
@@ -1097,27 +1120,42 @@ impl GViewerApp {
                 self.file_mtimes.insert(path.to_path_buf(), mt);
             }
         }
-        match SeismicVolume::load_from_file(path) {
+        match SeismicVolume::open_out_of_core(path, self.local_io_mode, &self.cache_manager) {
             Ok(vol) => {
                 self.status_msg = format!(
-                    "Loaded {} ({} traces, {} samples @ {:.2} ms)",
-                    vol.name, vol.n_traces, vol.nz, vol.dt_ms
+                    "Loaded {} ({} traces, {} samples @ {:.2} ms · {} · {})",
+                    vol.name,
+                    vol.n_traces,
+                    vol.nz,
+                    vol.dt_ms,
+                    vol.backend_label(),
+                    vol.geometry_status().label()
                 );
                 self.resample_dt = vol.dt_ms;
-                if let Some(existing) = self.raw_volumes.iter().position(|v| v.file_path.as_deref() == Some(path)) {
-                    self.raw_volumes[existing] = vol.clone();
-                    self.proc_volumes[existing] = vol;
+                if vol.geometry_status() == GeometryStatus::IrregularUnindexed
+                    && vol.source.supports_full_index()
+                {
+                    let handle = self
+                        .scheduler
+                        .spawn_index_job(vol.source.clone(), Some(self.egui_ctx.clone()));
+                    self.index_jobs.insert(vol.source.id(), handle);
+                }
+                if let Some(existing) = self.volumes.iter().position(|v| v.file_path.as_deref() == Some(path)) {
+                    let old_id = self.volumes[existing].source.id();
+                    if let Some(job) = self.index_jobs.remove(&old_id) {
+                        job.cancel.cancel();
+                    }
+                    self.volumes[existing] = vol;
                     self.data_gen = self.data_gen.wrapping_add(1);
                     self.reprocess_all();
                     return;
                 }
-                self.raw_volumes.push(vol.clone());
-                self.proc_volumes.push(vol);
+                self.volumes.push(vol);
                 self.data_gen = self.data_gen.wrapping_add(1);
-                let new_idx = self.proc_volumes.len() - 1;
-                let mid_il = self.proc_volumes[new_idx].nx / 2;
-                let mid_xl = self.proc_volumes[new_idx].ny / 2;
-                let mid_t = self.proc_volumes[new_idx].nz / 2;
+                let new_idx = self.volumes.len() - 1;
+                let mid_il = self.volumes[new_idx].nx / 2;
+                let mid_xl = self.volumes[new_idx].ny / 2;
+                let mid_t = self.volumes[new_idx].nz / 2;
                 if self.selected_proj_vol.is_none() {
                     self.selected_proj_vol = Some(new_idx);
                 }
@@ -1200,7 +1238,7 @@ impl GViewerApp {
             .collect();
         paths.sort();
         for p in paths {
-            let loaded_pos = self.raw_volumes.iter().position(|v| v.file_path.as_ref() == Some(&p));
+            let loaded_pos = self.volumes.iter().position(|v| v.file_path.as_ref() == Some(&p));
             let disk_mtime = std::fs::metadata(&p).and_then(|m| m.modified()).ok();
             let modified = match (loaded_pos, disk_mtime) {
                 (None, _) => true,
@@ -1214,14 +1252,17 @@ impl GViewerApp {
     }
 
     fn remove_volume(&mut self, idx: usize) {
-        if idx >= self.raw_volumes.len() {
+        if idx >= self.volumes.len() {
             return;
         }
-        if let Some(p) = self.raw_volumes[idx].file_path.clone() {
+        let vid = self.volumes[idx].source.id();
+        if let Some(job) = self.index_jobs.remove(&vid) {
+            job.cancel.cancel();
+        }
+        if let Some(p) = self.volumes[idx].file_path.clone() {
             self.file_mtimes.remove(&p);
         }
-        self.raw_volumes.remove(idx);
-        self.proc_volumes.remove(idx);
+        self.volumes.remove(idx);
         self.data_gen = self.data_gen.wrapping_add(1);
         if let Some(sel) = self.selected_proj_vol {
             if sel == idx {
@@ -1230,7 +1271,7 @@ impl GViewerApp {
                 self.selected_proj_vol = Some(sel - 1);
             }
         }
-        let max_i = self.proc_volumes.len().saturating_sub(1);
+        let max_i = self.volumes.len().saturating_sub(1);
         self.diff_a = self.diff_a.min(max_i);
         self.diff_b = self.diff_b.min(max_i);
         for ws in &mut self.workspaces {
@@ -1247,6 +1288,7 @@ impl GViewerApp {
                     w.state_2d.selected_col = None;
                 }
                 w.cached_slices.clear();
+                w.last_valid_slices.clear();
                 w.state_2d.invalidate_texture();
             }
         }
@@ -1254,96 +1296,42 @@ impl GViewerApp {
     }
 
     fn create_diff_object(&mut self) {
-        if self.proc_volumes.len() < 2 {
+        if self.volumes.len() < 2 {
             return;
         }
-        let a = &self.proc_volumes[self.diff_a.min(self.proc_volumes.len() - 1)];
-        let b = &self.proc_volumes[self.diff_b.min(self.proc_volumes.len() - 1)];
-        let mut out = a.clone();
+        let a = &self.volumes[self.diff_a.min(self.volumes.len() - 1)];
+        let b = &self.volumes[self.diff_b.min(self.volumes.len() - 1)];
         let custom = self.diff_name.trim();
-        out.name = if custom.is_empty() {
-            format!("Diff_{}", self.proc_volumes.len() + 1)
+        let name = if custom.is_empty() {
+            format!("Diff_{}", self.volumes.len() + 1)
         } else {
             custom.to_string()
         };
-        out.file_path = None;
+        let derived = Arc::new(LazyDerivedSource::new(
+            name,
+            self.diff_metric,
+            a.source.clone(),
+            b.source.clone(),
+        ));
+        let mut out = SeismicVolume::from_source(derived, None);
         out.accent_color = [155, 65, 195];
 
-        let nt = a.n_traces.min(b.n_traces);
-        let ns = a.nz.min(b.nz);
-        for ti in 0..nt {
-            let sa = ti * a.nz;
-            let sb = ti * b.nz;
-            match self.diff_metric {
-                DiffMetric::Raw => {
-                    for iz in 0..ns {
-                        out.samples[sa + iz] = a.samples[sa + iz] - b.samples[sb + iz];
-                    }
-                }
-                DiffMetric::Abs => {
-                    for iz in 0..ns {
-                        out.samples[sa + iz] = (a.samples[sa + iz] - b.samples[sb + iz]).abs();
-                    }
-                }
-                DiffMetric::TraceL1 => {
-                    let l1: f32 = (0..ns).map(|iz| (a.samples[sa + iz] - b.samples[sb + iz]).abs()).sum();
-                    for iz in 0..ns {
-                        out.samples[sa + iz] = l1;
-                    }
-                }
-                DiffMetric::TraceL2 => {
-                    let l2: f32 = (0..ns)
-                        .map(|iz| {
-                            let d = a.samples[sa + iz] - b.samples[sb + iz];
-                            d * d
-                        })
-                        .sum::<f32>()
-                        .sqrt();
-                    for iz in 0..ns {
-                        out.samples[sa + iz] = l2;
-                    }
-                }
-                DiffMetric::TraceRms => {
-                    let rms: f32 = ((0..ns)
-                        .map(|iz| {
-                            let d = a.samples[sa + iz] - b.samples[sb + iz];
-                            d * d
-                        })
-                        .sum::<f32>()
-                        / (ns.max(1) as f32))
-                        .sqrt();
-                    for iz in 0..ns {
-                        out.samples[sa + iz] = rms;
-                    }
-                }
-            }
-        }
-        out.recompute_stats();
-        self.raw_volumes.push(out.clone());
-        self.proc_volumes.push(out);
+        self.volumes.push(out);
         self.data_gen = self.data_gen.wrapping_add(1);
         self.resolve_series_4d();
-        let new_idx = self.proc_volumes.len() - 1;
+        let new_idx = self.volumes.len() - 1;
         let wid = self.active_win_id;
         if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
             w.add_volume(new_idx);
         }
-        self.status_msg = format!("Created temporary diff object: {}", self.proc_volumes[new_idx].name);
+        self.status_msg = format!(
+            "Created virtual {} object: {}",
+            self.diff_metric.label(),
+            self.volumes[new_idx].name
+        );
     }
 
     fn reprocess_all(&mut self) {
-        for idx in 0..self.raw_volumes.len() {
-            let raw = &self.raw_volumes[idx];
-            let mut proc = raw.clone();
-            if self.bp_enabled {
-                let dt = proc.dt_ms;
-                for tr in proc.samples.chunks_exact_mut(proc.nz) {
-                    apply_bandpass(tr, dt, self.bp_freqs[0], self.bp_freqs[1], self.bp_freqs[2], self.bp_freqs[3]);
-                }
-                proc.recompute_stats();
-            }
-            self.proc_volumes[idx] = proc;
-        }
         self.data_gen = self.data_gen.wrapping_add(1);
         for ws in &mut self.workspaces {
             for w in &mut ws.windows {
@@ -1357,10 +1345,10 @@ impl GViewerApp {
     fn active_vol_ref(&self) -> Option<&SeismicVolume> {
         if let Some(w) = self.active_windows().iter().find(|w| w.id == self.active_win_id) {
             if let Some(vi) = w.first_visible_vol() {
-                return self.proc_volumes.get(vi);
+                return self.volumes.get(vi);
             }
         }
-        self.proc_volumes.first()
+        self.volumes.first()
     }
 
     fn step_slice(&mut self, dir: isize) {
@@ -1368,7 +1356,7 @@ impl GViewerApp {
             return;
         };
         let vol_idx = self.active_windows()[aw_pos].first_visible_vol().unwrap_or(0);
-        let Some(vol) = self.proc_volumes.get(vol_idx) else { return };
+        let Some(vol) = self.volumes.get(vol_idx) else { return };
         let nx = vol.nx;
         let ny = vol.ny;
         let nz = vol.nz;
@@ -1923,8 +1911,12 @@ impl GViewerApp {
     fn render_viewport_window(
         ui: &mut egui::Ui,
         win: &mut ViewportWindow,
-        proc_volumes: &[SeismicVolume],
+        volumes: &[SeismicVolume],
         series_4d: &[Series4D],
+        cache_manager: &Arc<CacheManager>,
+        scheduler: &SliceScheduler,
+        bp_enabled: bool,
+        bp_freqs: [f32; 4],
         data_gen: u64,
         active_win_id: &mut usize,
         _cmap: Colormap,
@@ -1955,9 +1947,9 @@ impl GViewerApp {
                     if ui.input(|i| i.pointer.any_released()) {
                         if let Some(s) = series_4d.iter().find(|s| s.name == dragged_series) {
                             let was_empty = win.items.is_empty();
-                            win.add_series(s, proc_volumes);
+                            win.add_series(s, volumes);
                             if was_empty {
-                                if let Some(v0) = s.frames.first().and_then(|&vi| proc_volumes.get(vi)) {
+                                if let Some(v0) = s.frames.first().and_then(|&vi| volumes.get(vi)) {
                                     win.inline_idx = v0.nx / 2;
                                     win.xline_idx = v0.ny / 2;
                                     win.time_idx = v0.nz / 2;
@@ -2034,14 +2026,14 @@ impl GViewerApp {
                 if let Some(ref sname) = it.series_name {
                     if let Some(s) = series_4d.iter().find(|s| &s.name == sname && !s.frames.is_empty()) {
                         let f = win.scrubber_4d.frame_idx.min(s.frames.len() - 1);
-                        let fname = proc_volumes
+                        let fname = volumes
                             .get(s.frames[f])
                             .map(|v| v.name.as_str())
                             .unwrap_or("?");
                         return Some(format!("{sname} [{}/{} {fname}]", f + 1, s.frames.len()));
                     }
                 }
-                proc_volumes.get(it.vol_idx).map(|v| v.name.clone())
+                volumes.get(it.vol_idx).map(|v| v.name.clone())
             })
             .collect();
         let title_names = match vis_names.len() {
@@ -2286,7 +2278,7 @@ impl GViewerApp {
                     if ui.add(egui::DragValue::new(&mut win.slice_step).range(1..=50).speed(0.2)).changed() {
                         slice_changed = true;
                     }
-                    if let Some(vol) = win.first_visible_vol().and_then(|vi| proc_volumes.get(vi)) {
+                    if let Some(vol) = win.first_visible_vol().and_then(|vi| volumes.get(vi)) {
                         if ui.small_button(">").clicked() {
                             let step = win.slice_step.max(1);
                             match win.slice_axis {
@@ -2387,7 +2379,7 @@ impl GViewerApp {
                     egui::ScrollArea::both().id_salt(("win_objs_scroll", win.id)).show(ui, |ui| {
                         let has_3d_vol = win
                             .first_visible_vol()
-                            .and_then(|vi| proc_volumes.get(vi))
+                            .and_then(|vi| volumes.get(vi))
                             .map(|v| v.is_3d)
                             .unwrap_or(false);
                         let visible_indices: Vec<usize> = win
@@ -2406,11 +2398,11 @@ impl GViewerApp {
                             let vis_a_idx = visible_indices.first().copied();
                             let vis_b_idx = visible_indices.get(1).copied();
                             let name_a = vis_a_idx
-                                .and_then(|i| proc_volumes.get(win.items[i].vol_idx))
+                                .and_then(|i| volumes.get(win.items[i].vol_idx))
                                 .map(|v| v.name.as_str())
                                 .unwrap_or("None");
                             let name_b = vis_b_idx
-                                .and_then(|i| proc_volumes.get(win.items[i].vol_idx))
+                                .and_then(|i| volumes.get(win.items[i].vol_idx))
                                 .map(|v| v.name.as_str())
                                 .unwrap_or("None");
                             let mut pick_a: Option<usize> = None;
@@ -2424,7 +2416,7 @@ impl GViewerApp {
                                     .width(114.0)
                                     .show_ui(ui, |ui| {
                                         for (ii, it) in win.items.iter().enumerate() {
-                                            if let Some(v) = proc_volumes.get(it.vol_idx) {
+                                            if let Some(v) = volumes.get(it.vol_idx) {
                                                 let selected = vis_a_idx == Some(ii);
                                                 if ui.selectable_label(selected, &v.name).clicked() && !selected {
                                                     pick_a = Some(ii);
@@ -2444,7 +2436,7 @@ impl GViewerApp {
                                             if vis_a_idx == Some(ii) {
                                                 continue;
                                             }
-                                            if let Some(v) = proc_volumes.get(it.vol_idx) {
+                                            if let Some(v) = volumes.get(it.vol_idx) {
                                                 let selected = vis_b_idx == Some(ii);
                                                 if ui.selectable_label(selected, &v.name).clicked() && !selected {
                                                     pick_b = Some(ii);
@@ -2584,7 +2576,7 @@ impl GViewerApp {
                         let show_badges = visible_indices.len() >= 2;
                         for (ii, item) in win.items.iter_mut().enumerate() {
                             let vi = item.vol_idx;
-                            if let Some(v) = proc_volumes.get(vi) {
+                            if let Some(v) = volumes.get(vi) {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 2.0;
                                     if ui.checkbox(&mut item.visible, "").on_hover_text("Show / Hide in this window").changed() {
@@ -2775,7 +2767,7 @@ impl GViewerApp {
                             ui.separator();
                             let (nx, ny, nz) = win
                                 .first_visible_vol()
-                                .and_then(|vi| proc_volumes.get(vi))
+                                .and_then(|vi| volumes.get(vi))
                                 .map(|v| (v.nx, v.ny, v.nz))
                                 .unwrap_or((1, 1, 1));
                             let mut cube_slice_changed = false;
@@ -2948,7 +2940,7 @@ impl GViewerApp {
                         }
 
                         let cur_vidx = series.frames[win.scrubber_4d.frame_idx];
-                        let cur_fname = proc_volumes
+                        let cur_fname = volumes
                             .get(cur_vidx)
                             .map(|v| v.name.as_str())
                             .unwrap_or("?");
@@ -3059,12 +3051,12 @@ impl GViewerApp {
         let visible_items: Vec<WindowObject> = win
             .items
             .iter()
-            .filter(|it| it.visible && proc_volumes.get(it.vol_idx).is_some())
+            .filter(|it| it.visible && volumes.get(it.vol_idx).is_some())
             .cloned()
             .collect();
         if let Some(w_item) = visible_items.first().cloned() {
             let vol_idx = w_item.vol_idx;
-            if let Some(vol) = proc_volumes.get(vol_idx) {
+            if let Some(vol) = volumes.get(vol_idx) {
                 if !win.render_3d {
                         let slice_idx = match win.slice_axis {
                             SliceAxis::Inline => win.inline_idx,
@@ -3074,48 +3066,87 @@ impl GViewerApp {
                         };
                         win.cached_slices
                             .retain(|vidx, _| visible_items.iter().any(|it| it.vol_idx == *vidx));
+                        win.last_valid_slices
+                            .retain(|vidx, _| visible_items.iter().any(|it| it.vol_idx == *vidx));
 
                         let mut layer_keys = Vec::with_capacity(visible_items.len());
                         let mut comp_hasher = DefaultHasher::new();
+                        let mut any_loading = false;
+
                         for it in &visible_items {
-                            let v = &proc_volumes[it.vol_idx];
+                            let v = &volumes[it.vol_idx];
                             let mut slice_hasher = DefaultHasher::new();
                             data_gen.hash(&mut slice_hasher);
+                            v.source.id().hash(&mut slice_hasher);
+                            v.source.geometry_gen().hash(&mut slice_hasher);
                             it.vol_idx.hash(&mut slice_hasher);
                             (win.slice_axis as u8).hash(&mut slice_hasher);
                             slice_idx.hash(&mut slice_hasher);
                             win.state_3d.cut_az_deg.to_bits().hash(&mut slice_hasher);
                             win.state_3d.cut_dip_deg.to_bits().hash(&mut slice_hasher);
                             win.state_3d.cut_offset.to_bits().hash(&mut slice_hasher);
+                            bp_enabled.hash(&mut slice_hasher);
+                            for f in bp_freqs {
+                                f.to_bits().hash(&mut slice_hasher);
+                            }
                             it.agc_enabled.hash(&mut slice_hasher);
                             it.agc_win_ms.to_bits().hash(&mut slice_hasher);
                             let slice_key = slice_hasher.finish();
 
-                            let needs_extract = match win.cached_slices.get(&it.vol_idx) {
-                                Some((k, _)) => *k != slice_key,
-                                None => true,
-                            };
-                            if needs_extract {
-                                let mut slice = v.extract_slice(
+                            let has_exact = matches!(win.cached_slices.get(&it.vol_idx), Some((k, _)) if *k == slice_key);
+                            if !has_exact {
+                                let raw_key = SliceRequestKey::new(
+                                    v.source.id(),
+                                    v.source.geometry_gen(),
                                     win.slice_axis,
                                     slice_idx,
                                     win.state_3d.cut_az_deg,
                                     win.state_3d.cut_dip_deg,
                                     win.state_3d.cut_offset,
+                                    1,
                                 );
-                                if it.agc_enabled && slice.rows > 2 {
-                                    let hw = ((it.agc_win_ms / 2.0) / slice.row_step_ms.max(0.1))
-                                        .round()
-                                        .max(2.0) as usize;
-                                    for tr in slice.data.chunks_exact_mut(slice.rows) {
-                                        apply_rms_agc(tr, hw);
+                                if let Some(raw_arc) = cache_manager.get_slice(&raw_key) {
+                                    let mut slice = (*raw_arc).clone();
+                                    if bp_enabled && slice.rows >= 4 && !slice.is_time_slice {
+                                        let dt = slice.row_step_ms.max(0.05);
+                                        for tr in slice.data.chunks_exact_mut(slice.rows) {
+                                            apply_bandpass(tr, dt, bp_freqs[0], bp_freqs[1], bp_freqs[2], bp_freqs[3]);
+                                        }
                                     }
+                                    if it.agc_enabled && slice.rows > 2 {
+                                        let hw = ((it.agc_win_ms / 2.0) / slice.row_step_ms.max(0.1))
+                                            .round()
+                                            .max(2.0) as usize;
+                                        for tr in slice.data.chunks_exact_mut(slice.rows) {
+                                            apply_rms_agc(tr, hw);
+                                        }
+                                    }
+                                    win.last_valid_slices.insert(it.vol_idx, slice.clone());
+                                    win.cached_slices.insert(it.vol_idx, (slice_key, slice));
+                                } else {
+                                    any_loading = true;
+                                    let slot = SliceSlotId {
+                                        win_id: win.id,
+                                        vol_id: v.source.id(),
+                                        plane_tag: 0,
+                                    };
+                                    scheduler.request_slice(
+                                        slot,
+                                        raw_key,
+                                        v.source.clone(),
+                                        cache_manager.clone(),
+                                        Some(ui.ctx().clone()),
+                                    );
                                 }
-                                win.cached_slices.insert(it.vol_idx, (slice_key, slice));
                             }
 
                             let mut l_hasher = DefaultHasher::new();
-                            slice_key.hash(&mut l_hasher);
+                            let effective_skey = win
+                                .cached_slices
+                                .get(&it.vol_idx)
+                                .map(|(k, _)| *k)
+                                .unwrap_or(0);
+                            effective_skey.hash(&mut l_hasher);
                             (it.cmap as u8).hash(&mut l_hasher);
                             it.show_color.hash(&mut l_hasher);
                             it.show_wiggle.hash(&mut l_hasher);
@@ -3138,13 +3169,17 @@ impl GViewerApp {
                         }
                         let composite_key = comp_hasher.finish();
 
-                        let layer_inputs: Vec<LayerRenderInput<'_>> = visible_items
-                            .iter()
-                            .enumerate()
-                            .map(|(idx, it)| {
-                                let v = &proc_volumes[it.vol_idx];
-                                let (_, slice_ref) = win.cached_slices.get(&it.vol_idx).expect("cached slice populated");
-                                LayerRenderInput {
+                        let mut layer_inputs: Vec<LayerRenderInput<'_>> = Vec::with_capacity(visible_items.len());
+                        let mut missing_initial = false;
+                        for (idx, it) in visible_items.iter().enumerate() {
+                            let v = &volumes[it.vol_idx];
+                            let slice_opt = win
+                                .cached_slices
+                                .get(&it.vol_idx)
+                                .map(|(_, s)| s)
+                                .or_else(|| win.last_valid_slices.get(&it.vol_idx));
+                            if let Some(slice_ref) = slice_opt {
+                                layer_inputs.push(LayerRenderInput {
                                     name: &v.name,
                                     slice: slice_ref,
                                     cmap: it.cmap,
@@ -3157,30 +3192,111 @@ impl GViewerApp {
                                     clip_min: it.clip_min,
                                     clip_max: it.clip_max,
                                     layer_key: layer_keys[idx],
-                                }
-                            })
-                            .collect();
-
-                        let changed = render_seismic_2d(
-                            ui,
-                            win.id,
-                            canvas_r,
-                            &layer_inputs,
-                            &mut win.state_2d,
-                            composite_key,
-                        );
-                        if changed && win.linked {
-                            *sync_2d_src = Some((win.state_2d.zoom_x, win.state_2d.zoom_y, win.state_2d.pan));
+                                });
+                            } else {
+                                missing_initial = true;
+                            }
                         }
-                        if win.state_2d.selected_col.is_some() {
-                            trace_windows.push((win.id, vol.name.clone(), layer_inputs[0].slice.clone()));
+
+                        if missing_initial || layer_inputs.is_empty() {
+                            let p = ui.painter_at(canvas_r);
+                            p.rect_filled(canvas_r, 0.0, pal.canvas_bg);
+                            p.text(
+                                canvas_r.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "Loading slice out-of-core...",
+                                FontId::proportional(13.0),
+                                pal.text_muted,
+                            );
+                            ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
+                        } else {
+                            let changed = render_seismic_2d(
+                                ui,
+                                win.id,
+                                canvas_r,
+                                &layer_inputs,
+                                &mut win.state_2d,
+                                composite_key,
+                            );
+                            if any_loading {
+                                let p = ui.painter_at(canvas_r);
+                                let badge_r = Rect::from_min_size(
+                                    Pos2::new(canvas_r.left() + 8.0, canvas_r.top() + 8.0),
+                                    Vec2::new(82.0, 20.0),
+                                );
+                                p.rect_filled(badge_r, 4.0, Color32::from_rgba_unmultiplied(0, 76, 151, 220));
+                                p.text(
+                                    badge_r.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    "Loading...",
+                                    FontId::proportional(10.5),
+                                    Color32::WHITE,
+                                );
+                                ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
+                            }
+                            if changed && win.linked {
+                                *sync_2d_src = Some((win.state_2d.zoom_x, win.state_2d.zoom_y, win.state_2d.pan));
+                            }
+                            if win.state_2d.selected_col.is_some() {
+                                trace_windows.push((win.id, vol.name.clone(), layer_inputs[0].slice.clone()));
+                            }
                         }
                 } else {
+                        let mut cube_loading = false;
+                        let mut fetch_plane = |enabled: bool, axis: SliceAxis, idx: usize, plane_tag: u8| -> Option<Arc<Slice2D>> {
+                            if !enabled {
+                                return None;
+                            }
+                            let key = SliceRequestKey::new(
+                                vol.source.id(),
+                                vol.source.geometry_gen(),
+                                axis,
+                                idx,
+                                win.state_3d.cut_az_deg,
+                                win.state_3d.cut_dip_deg,
+                                win.state_3d.cut_offset,
+                                1,
+                            );
+                            if let Some(s) = cache_manager.get_slice(&key) {
+                                Some(s)
+                            } else {
+                                cube_loading = true;
+                                let slot = SliceSlotId {
+                                    win_id: win.id,
+                                    vol_id: vol.source.id(),
+                                    plane_tag,
+                                };
+                                scheduler.request_slice(
+                                    slot,
+                                    key,
+                                    vol.source.clone(),
+                                    cache_manager.clone(),
+                                    Some(ui.ctx().clone()),
+                                );
+                                None
+                            }
+                        };
+
+                        let sl_il = fetch_plane(win.state_3d.show_inline, SliceAxis::Inline, win.inline_idx, 0);
+                        let sl_xl = fetch_plane(win.state_3d.show_xline, SliceAxis::Crossline, win.xline_idx, 1);
+                        let sl_tm = fetch_plane(win.state_3d.show_time, SliceAxis::TimeSlice, win.time_idx, 2);
+                        let sl_cut = fetch_plane(win.state_3d.show_cut, SliceAxis::ArbitraryCut, 0, 3);
+                        if cube_loading {
+                            ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
+                        }
+                        let cube_slices = Cube3DSlices {
+                            inline: sl_il.as_deref(),
+                            xline: sl_xl.as_deref(),
+                            time: sl_tm.as_deref(),
+                            cut: sl_cut.as_deref(),
+                            loading: cube_loading,
+                        };
                         let changed = render_cube_3d(
                             ui,
                             win.id,
                             canvas_r,
                             vol,
+                            &cube_slices,
                             &mut win.state_3d,
                             win.inline_idx,
                             win.xline_idx,
@@ -3209,6 +3325,7 @@ impl GViewerApp {
             }
         } else {
             win.cached_slices.clear();
+            win.last_valid_slices.clear();
             let p = ui.painter_at(canvas_r);
             p.rect_filled(canvas_r, 0.0, pal.canvas_bg);
             p.text(
@@ -3224,6 +3341,44 @@ impl GViewerApp {
 
 impl eframe::App for GViewerApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Poll background indexing jobs & scheduler errors
+        let errs = self.scheduler.drain_errors();
+        if let Some(last_err) = errs.last() {
+            self.status_msg = format!("Out-of-core I/O error: {last_err}");
+        }
+        let mut finished_index_ids = Vec::new();
+        for (&vid, job) in &self.index_jobs {
+            if let Some(res) = job.result.lock().unwrap().take() {
+                finished_index_ids.push((vid, res));
+            }
+        }
+        for (vid, res) in finished_index_ids {
+            self.index_jobs.remove(&vid);
+            match res {
+                Ok(meta) => {
+                    if let Some(vol) = self.volumes.iter_mut().find(|v| v.source.id() == vid) {
+                        vol.refresh_metadata();
+                    }
+                    self.data_gen = self.data_gen.wrapping_add(1);
+                    for ws in &mut self.workspaces {
+                        for w in &mut ws.windows {
+                            w.cached_slices.clear();
+                            w.last_valid_slices.clear();
+                            w.state_2d.invalidate_texture();
+                        }
+                    }
+                    self.status_msg = format!("Indexed {} ({}×{} grid)", meta.name, meta.nx, meta.ny);
+                }
+                Err(e) => {
+                    self.status_msg = format!("Indexing stopped: {e}");
+                }
+            }
+            ctx.request_repaint();
+        }
+        if !self.index_jobs.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
+
         // Handle --screenshot or interactive Export PNG
         let events = ctx.input(|i| i.events.clone());
         for ev in events {
@@ -3325,6 +3480,8 @@ impl eframe::App for GViewerApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
                 } else if ev.id == self.mac_menu.diff_id {
                     self.show_diff_window = true;
+                } else if ev.id == self.mac_menu.cache_id {
+                    self.show_cache_window = true;
                 } else if ev.id == self.mac_menu.help_id {
                     self.show_shortcuts = !self.show_shortcuts;
                 } else if ev.id == self.mac_menu.reset_config_id {
@@ -3599,7 +3756,7 @@ impl eframe::App for GViewerApp {
                     ui.separator();
 
                     egui::ScrollArea::both().id_salt("proj_objs_scroll").show(ui, |ui| {
-                    if self.proc_volumes.is_empty() {
+                    if self.volumes.is_empty() {
                         ui.label(RichText::new("No SEG-Y loaded.\nDrop files or use File -> Open.").size(11.0).color(pal.text_muted));
                     } else {
                         if !self.series_4d.is_empty() {
@@ -3684,7 +3841,7 @@ impl eframe::App for GViewerApp {
                                         let idx_digits = s.frames.len().to_string().len().max(2);
                                         let idx_w = 10.0 + (idx_digits as f32) * 7.0;
                                         for (fi, &vidx) in s.frames.iter().enumerate() {
-                                            if let Some(v) = self.proc_volumes.get(vidx) {
+                                            if let Some(v) = self.volumes.get(vidx) {
                                                 ui.horizontal(|ui| {
                                                     let (num_r, _) = ui.allocate_exact_size(Vec2::new(idx_w, 16.0), egui::Sense::hover());
                                                     ui.painter().text(
@@ -3725,9 +3882,9 @@ impl eframe::App for GViewerApp {
                                 self.show_anim_builder = true;
                             }
                             if let Some(s) = add_series_to_active {
-                                let v0 = s.frames.first().and_then(|&vi| self.proc_volumes.get(vi)).map(|v| (v.nx, v.ny, v.nz));
+                                let v0 = s.frames.first().and_then(|&vi| self.volumes.get(vi)).map(|v| (v.nx, v.ny, v.nz));
                                 let wid = self.active_win_id;
-                                let vols_ref = &self.proc_volumes;
+                                let vols_ref = &self.volumes;
                                 if let Some(ws) = self.workspaces.get_mut(self.active_workspace) {
                                     if let Some(w) = ws.windows.iter_mut().find(|w| w.id == wid) {
                                         w.add_series(&s, vols_ref);
@@ -3744,9 +3901,9 @@ impl eframe::App for GViewerApp {
                         }
 
                         let mut remove_idx: Option<usize> = None;
-                        for idx in 0..self.proc_volumes.len() {
+                        for idx in 0..self.volumes.len() {
                             let (name_match, accent, is_3d, name_str) = {
-                                let vol = &self.proc_volumes[idx];
+                                let vol = &self.volumes[idx];
                                 let nm = self.search_query.is_empty()
                                     || vol.name.to_lowercase().contains(&self.search_query.to_lowercase());
                                 (nm, vol.accent_color, vol.is_3d, vol.name.clone())
@@ -3818,7 +3975,7 @@ impl eframe::App for GViewerApp {
                 .open(&mut open)
                 .resizable(true)
                 .show(ctx, |ui| {
-                    if self.proc_volumes.len() < 2 {
+                    if self.volumes.len() < 2 {
                         ui.label("Load at least 2 SEG-Y files to compute a difference or norm.");
                     } else {
                         ui.horizontal(|ui| {
@@ -3827,13 +3984,7 @@ impl eframe::App for GViewerApp {
                                 .selected_text(self.diff_metric.label())
                                 .width(160.0)
                                 .show_ui(ui, |ui| {
-                                    for m in [
-                                        DiffMetric::Raw,
-                                        DiffMetric::Abs,
-                                        DiffMetric::TraceL1,
-                                        DiffMetric::TraceL2,
-                                        DiffMetric::TraceRms,
-                                    ] {
+                                    for m in DiffMetric::ALL {
                                         ui.selectable_value(&mut self.diff_metric, m, m.label());
                                     }
                                 });
@@ -3841,10 +3992,10 @@ impl eframe::App for GViewerApp {
                         ui.horizontal(|ui| {
                             ui.label("Object A:");
                             egui::ComboBox::from_id_salt("diff_a_win_combo")
-                                .selected_text(&self.proc_volumes[self.diff_a.min(self.proc_volumes.len() - 1)].name)
+                                .selected_text(&self.volumes[self.diff_a.min(self.volumes.len() - 1)].name)
                                 .width(180.0)
                                 .show_ui(ui, |ui| {
-                                    for (i, v) in self.proc_volumes.iter().enumerate() {
+                                    for (i, v) in self.volumes.iter().enumerate() {
                                         ui.selectable_value(&mut self.diff_a, i, &v.name);
                                     }
                                 });
@@ -3852,10 +4003,10 @@ impl eframe::App for GViewerApp {
                         ui.horizontal(|ui| {
                             ui.label("Object B:");
                             egui::ComboBox::from_id_salt("diff_b_win_combo")
-                                .selected_text(&self.proc_volumes[self.diff_b.min(self.proc_volumes.len() - 1)].name)
+                                .selected_text(&self.volumes[self.diff_b.min(self.volumes.len() - 1)].name)
                                 .width(180.0)
                                 .show_ui(ui, |ui| {
-                                    for (i, v) in self.proc_volumes.iter().enumerate() {
+                                    for (i, v) in self.volumes.iter().enumerate() {
                                         ui.selectable_value(&mut self.diff_b, i, &v.name);
                                     }
                                 });
@@ -3871,6 +4022,162 @@ impl eframe::App for GViewerApp {
                     }
                 });
             self.show_diff_window = open;
+        }
+
+        // Floating Tools -> Cache & Storage window
+        if self.show_cache_window {
+            let mut open = self.show_cache_window;
+            egui::Window::new("Tools — Cache & Storage")
+                .open(&mut open)
+                .default_size([520.0, 400.0])
+                .resizable(true)
+                .show(ctx, |ui| {
+                    let stats = self.cache_manager.stats();
+                    let active_io = self.scheduler.active_requests();
+
+                    ui.heading("Local I/O Backend (for newly opened files)");
+                    ui.horizontal(|ui| {
+                        for mode in LocalIoMode::ALL {
+                            ui.radio_value(&mut self.local_io_mode, mode, mode.label());
+                        }
+                    });
+                    ui.separator();
+
+                    ui.heading("Two-Tier LRU Cache");
+                    let ram_used_mb = stats.ram_used_bytes as f32 / (1024.0 * 1024.0);
+                    let ram_budget_f = (stats.ram_budget_bytes as f32 / (1024.0 * 1024.0)).max(1.0);
+                    ui.horizontal(|ui| {
+                        ui.label(format!(
+                            "RAM LRU: {:.1} / {:.0} MB ({} slices, hit {:.1}%)",
+                            ram_used_mb,
+                            ram_budget_f,
+                            stats.ram_entries,
+                            stats.ram_hit_ratio()
+                        ));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Clear RAM").clicked() {
+                                self.cache_manager.clear_ram();
+                                for ws in &mut self.workspaces {
+                                    for w in &mut ws.windows {
+                                        w.cached_slices.clear();
+                                        w.state_2d.invalidate_texture();
+                                    }
+                                }
+                            }
+                        });
+                    });
+                    ui.add(egui::ProgressBar::new((ram_used_mb / ram_budget_f).clamp(0.0, 1.0)));
+                    if ui
+                        .add(egui::Slider::new(&mut self.ram_budget_mb, 64..=8192).suffix(" MB").text("RAM Budget"))
+                        .changed()
+                    {
+                        self.cache_manager.set_ram_budget_mb(self.ram_budget_mb);
+                    }
+
+                    ui.add_space(4.0);
+                    let disk_used_mb = stats.disk_used_bytes as f32 / (1024.0 * 1024.0);
+                    let disk_budget_f = (stats.disk_budget_bytes as f32 / (1024.0 * 1024.0)).max(1.0);
+                    ui.horizontal(|ui| {
+                        ui.label(format!(
+                            "Disk LRU: {:.1} / {:.0} MB ({} entries)",
+                            disk_used_mb, disk_budget_f, stats.disk_entries
+                        ));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Clear All").clicked() {
+                                self.cache_manager.clear_all();
+                                for ws in &mut self.workspaces {
+                                    for w in &mut ws.windows {
+                                        w.cached_slices.clear();
+                                        w.state_2d.invalidate_texture();
+                                    }
+                                }
+                            }
+                            if ui.small_button("Clear Disk").clicked() {
+                                self.cache_manager.clear_disk();
+                            }
+                        });
+                    });
+                    ui.add(egui::ProgressBar::new((disk_used_mb / disk_budget_f).clamp(0.0, 1.0)));
+                    if ui
+                        .add(egui::Slider::new(&mut self.disk_budget_mb, 256..=102_400).suffix(" MB").text("Disk Budget"))
+                        .changed()
+                    {
+                        self.cache_manager.set_disk_budget_mb(self.disk_budget_mb);
+                    }
+                    ui.label(
+                        RichText::new(format!("Cache dir: {}", self.cache_manager.disk_cache_dir().display()))
+                            .size(10.5)
+                            .color(pal.text_muted),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "RAM hits/misses/evict: {}/{}/{}  |  Disk hits/misses/evict: {}/{}/{}  |  Active I/O: {}",
+                                stats.ram_hits,
+                                stats.ram_misses,
+                                stats.ram_evictions,
+                                stats.disk_hits,
+                                stats.disk_misses,
+                                stats.disk_evictions,
+                                active_io
+                            ))
+                            .size(10.5),
+                        );
+                        if active_io > 0 && ui.small_button("Cancel All I/O").clicked() {
+                            self.scheduler.cancel_all();
+                        }
+                    });
+
+                    ui.separator();
+                    ui.heading("Loaded Volumes & Geometry Index");
+                    egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+                        egui::Grid::new("cache_vols_grid").striped(true).num_columns(4).show(ui, |ui| {
+                            ui.strong("Volume");
+                            ui.strong("Backend");
+                            ui.strong("Geometry");
+                            ui.strong("Index");
+                            ui.end_row();
+                            let mut start_idx_for: Option<usize> = None;
+                            let mut cancel_idx_for: Option<u64> = None;
+                            for (vi, vol) in self.volumes.iter().enumerate() {
+                                let vid = vol.source.id();
+                                ui.label(&vol.name);
+                                ui.label(vol.backend_label());
+                                if let Some(job) = self.index_jobs.get(&vid) {
+                                    let p = job.progress_permille.load(Ordering::Relaxed) as f32 / 1000.0;
+                                    ui.add(egui::ProgressBar::new(p).desired_width(110.0).text(format!("{:.0}%", p * 100.0)));
+                                    if ui.small_button("Cancel").clicked() {
+                                        cancel_idx_for = Some(vid);
+                                    }
+                                } else {
+                                    ui.label(vol.geometry_status().label());
+                                    if vol.source.supports_full_index()
+                                        && vol.geometry_status() != GeometryStatus::IndexedExact
+                                    {
+                                        if ui.small_button("Build .idx").clicked() {
+                                            start_idx_for = Some(vi);
+                                        }
+                                    } else {
+                                        ui.label("—");
+                                    }
+                                }
+                                ui.end_row();
+                            }
+                            if let Some(vid) = cancel_idx_for {
+                                if let Some(job) = self.index_jobs.get(&vid) {
+                                    job.cancel.cancel();
+                                }
+                            }
+                            if let Some(vi) = start_idx_for {
+                                let src = self.volumes[vi].source.clone();
+                                let vid = src.id();
+                                let handle = self.scheduler.spawn_index_job(src, Some(ctx.clone()));
+                                self.index_jobs.insert(vid, handle);
+                            }
+                        });
+                    });
+                });
+            self.show_cache_window = open;
         }
 
         // Floating Tools -> New / Edit 4D Animation window (Option 1: cleanly separated modes)
@@ -3898,7 +4205,7 @@ impl eframe::App for GViewerApp {
                     });
                     ui.separator();
 
-                    if self.proc_volumes.is_empty() {
+                    if self.volumes.is_empty() {
                         ui.label("No open SEG-Y files. Open or drop SEG-Y files first.");
                         ui.add_space(8.0);
                         if ui.button("Cancel").clicked() {
@@ -3908,7 +4215,7 @@ impl eframe::App for GViewerApp {
                         let col_h = (ui.available_height() - 62.0).max(120.0);
                         let q = self.anim_builder_search.trim().to_lowercase();
                         let matching_vols: Vec<(usize, String, bool, [u8; 3])> = self
-                            .proc_volumes
+                            .volumes
                             .iter()
                             .enumerate()
                             .filter(|(_, v)| q.is_empty() || v.name.to_lowercase().contains(&q))
@@ -3917,7 +4224,7 @@ impl eframe::App for GViewerApp {
 
                         ui.columns(2, |cols| {
                             cols[0].horizontal_wrapped(|ui| {
-                                ui.strong(format!("Open Files ({}/{})", matching_vols.len(), self.proc_volumes.len()));
+                                ui.strong(format!("Open Files ({}/{})", matching_vols.len(), self.volumes.len()));
                                 if ui.small_button("Add All").on_hover_text("Append matching open files in current list order").clicked() {
                                     for (_, name, _, _) in &matching_vols {
                                         self.anim_builder_frames.push(name.clone());
@@ -4061,7 +4368,7 @@ impl eframe::App for GViewerApp {
                                     raw_name.to_string()
                                 };
                                 let mut s = Series4D::new(final_name.clone(), self.anim_builder_frames.clone());
-                                let vnames: Vec<String> = self.proc_volumes.iter().map(|v| v.name.clone()).collect();
+                                let vnames: Vec<String> = self.volumes.iter().map(|v| v.name.clone()).collect();
                                 let vrefs: Vec<&str> = vnames.iter().map(|x| x.as_str()).collect();
                                 s.resolve(&vrefs);
 
@@ -4215,11 +4522,33 @@ impl eframe::App for GViewerApp {
                 ui.horizontal_centered(|ui| {
                     ui.label(RichText::new(&self.status_msg).size(11.0).color(pal.text_primary));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(
-                            RichText::new("Trc= —   Z= —   Amp= —")
-                                .size(11.0)
-                                .color(pal.text_muted),
-                        );
+                        let stats = self.cache_manager.stats();
+                        let active_io = self.scheduler.active_requests();
+                        let ram_mb = stats.ram_used_bytes as f32 / (1024.0 * 1024.0);
+                        let disk_mb = stats.disk_used_bytes as f32 / (1024.0 * 1024.0);
+                        let cache_lbl = if active_io > 0 {
+                            format!(
+                                "I/O: {active_io}  ·  RAM: {ram_mb:.0}/{} MB  ·  Disk: {disk_mb:.0} MB  ·  Hit: {:.0}%",
+                                self.ram_budget_mb,
+                                stats.ram_hit_ratio()
+                            )
+                        } else {
+                            format!(
+                                "RAM: {ram_mb:.0}/{} MB  ·  Disk: {disk_mb:.0} MB  ·  Hit: {:.0}%",
+                                self.ram_budget_mb,
+                                stats.ram_hit_ratio()
+                            )
+                        };
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new(cache_lbl).size(10.5).color(pal.text_muted))
+                                    .frame(false),
+                            )
+                            .on_hover_text("Open Cache & Storage settings")
+                            .clicked()
+                        {
+                            self.show_cache_window = !self.show_cache_window;
+                        }
                     });
                 });
             });
@@ -4238,16 +4567,23 @@ impl eframe::App for GViewerApp {
                     WorkspaceMode::Headers => {
                         let hdr_vi = self
                             .selected_proj_vol
-                            .filter(|&i| i < self.proc_volumes.len())
+                            .filter(|&i| i < self.volumes.len())
                             .or_else(|| {
                                 self.active_windows()
                                     .iter()
                                     .find(|w| w.id == self.active_win_id)
                                     .and_then(|w| w.first_visible_vol())
                             })
-                            .or_else(|| if self.proc_volumes.is_empty() { None } else { Some(0) });
+                            .or_else(|| if self.volumes.is_empty() { None } else { Some(0) });
                         if let Some(vi) = hdr_vi {
-                            views::render_headers_view(ui, &mut self.proc_volumes[vi], &mut self.headers_selected_trace, &mut self.status_msg);
+                            views::render_headers_view(
+                                ui,
+                                &mut self.volumes[vi],
+                                &mut self.headers_selected_trace,
+                                &mut self.headers_page,
+                                &mut self.headers_cached_trace,
+                                &mut self.status_msg,
+                            );
                         } else {
                             ui.centered_and_justified(|ui| {
                                 ui.label("No SEG-Y file loaded. Drop a SEG-Y file or use File -> Open SEG-Y.");
@@ -4367,8 +4703,12 @@ impl eframe::App for GViewerApp {
                                                 Self::render_viewport_window(
                                                     ui,
                                                     &mut ws.windows[wi],
-                                                    &self.proc_volumes,
+                                                    &self.volumes,
                                                     &self.series_4d,
+                                                    &self.cache_manager,
+                                                    &self.scheduler,
+                                                    self.bp_enabled,
+                                                    self.bp_freqs,
                                                     self.data_gen,
                                                     &mut self.active_win_id,
                                                     self.cmap,
@@ -4600,7 +4940,7 @@ impl eframe::App for GViewerApp {
         }
         if let Some(drag_idx) = ctx.memory(|m| m.data.get_temp::<usize>(egui::Id::new("drag_vol_idx"))) {
             if let Some(pos) = ctx.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()).or(i.pointer.latest_pos())) {
-                if let Some(v) = self.proc_volumes.get(drag_idx) {
+                if let Some(v) = self.volumes.get(drag_idx) {
                     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("drag_ghost")));
                     let g = painter.layout_no_wrap(v.name.clone(), FontId::proportional(11.5), Color32::WHITE);
                     let r = Rect::from_min_size(pos + Vec2::new(12.0, 12.0), g.size() + Vec2::new(12.0, 6.0));
