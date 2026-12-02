@@ -1,6 +1,10 @@
 use crate::cube3d::Cube3DState;
 use crate::dsp::{compute_amplitude_spectrum, resample_volume};
 use crate::segy::{SeismicVolume, SliceAxis, TraceHeader};
+use crate::storage::{
+    DatasetKind, DuplicatePolicy, HeaderFilterOp, HeaderValueKind, SegyDimensionFilter,
+    SegyHeaderField, SegyHeaderFilterRule, SegyMultiDimInfo,
+};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, RichText, Stroke, Vec2};
 
 #[allow(dead_code)]
@@ -303,6 +307,376 @@ pub fn render_spectrum_and_dsp(
     });
 }
 
+fn render_header_field_picker(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
+    field: &mut SegyHeaderField,
+    known: Option<&SegyMultiDimInfo>,
+) {
+    let cur_lbl = field.label();
+    let is_custom = matches!(field, SegyHeaderField::Custom { .. });
+    egui::ComboBox::from_id_salt(id_salt)
+        .selected_text(cur_lbl)
+        .width(150.0)
+        .show_ui(ui, |ui| {
+            for std_f in SegyHeaderField::standard_fields() {
+                let mut suffix = "";
+                if let Some(info) = known {
+                    if info.varying_headers.iter().any(|h| h.field == std_f) {
+                        suffix = " *";
+                    }
+                }
+                let lbl = format!("{}{}", std_f.label(), suffix);
+                let sel = *field == std_f;
+                if ui.selectable_label(sel, lbl).clicked() {
+                    *field = std_f;
+                }
+            }
+            if ui.selectable_label(is_custom, "Custom byte offset...").clicked() && !is_custom {
+                *field = SegyHeaderField::Custom {
+                    name: "Custom".to_string(),
+                    byte_offset_1based: 205,
+                    kind: HeaderValueKind::I16,
+                };
+            }
+        });
+
+    if let SegyHeaderField::Custom {
+        name: _,
+        byte_offset_1based,
+        kind,
+    } = field
+    {
+        ui.label(RichText::new("@").size(10.5));
+        let mut off_u = *byte_offset_1based as u32;
+        if ui
+            .add(egui::DragValue::new(&mut off_u).range(1..=239).speed(1))
+            .on_hover_text("1-based SEG-Y trace header byte offset (1..=239)")
+            .changed()
+        {
+            *byte_offset_1based = off_u.clamp(1, 239) as u8;
+        }
+        egui::ComboBox::from_id_salt((ui.id(), "kind_pick", *byte_offset_1based))
+            .selected_text(match kind {
+                HeaderValueKind::I16 => "i16",
+                HeaderValueKind::I32 => "i32",
+            })
+            .width(48.0)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(kind, HeaderValueKind::I16, "i16");
+                ui.selectable_value(kind, HeaderValueKind::I32, "i32");
+            });
+    }
+}
+
+pub fn render_segy_filter_panel(
+    ui: &mut egui::Ui,
+    vol: &mut SeismicVolume,
+    status_msg: &mut String,
+) -> bool {
+    let Some(active_filter) = vol.source.segy_filter() else {
+        ui.label("Header filtering is only supported for SEG-Y datasets.");
+        return false;
+    };
+    let info = vol.source.segy_multidim_info().unwrap_or_default();
+    let vid = vol.source.id();
+    let draft_id = egui::Id::new(("segy_filter_draft", vid));
+    let mut draft: SegyDimensionFilter = ui
+        .ctx()
+        .data(|d| d.get_temp::<SegyDimensionFilter>(draft_id))
+        .unwrap_or_else(|| active_filter.clone());
+
+    let mut apply_now = false;
+    let mut reset_now = false;
+
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new(format!(
+                "Traces: {} / {} active  |  Max fold: {}",
+                info.matched_traces, info.total_traces, info.estimated_max_fold
+            ))
+            .size(11.0)
+            .strong()
+            .color(if info.estimated_max_fold > 1 {
+                Color32::from_rgb(180, 92, 0)
+            } else {
+                Color32::from_rgb(40, 90, 145)
+            }),
+        );
+        if ui
+            .small_button(if info.header_scanned {
+                "Rescan Headers"
+            } else {
+                "Scan All Headers"
+            })
+            .on_hover_text("Scan trace headers across file to discover varying offsets / shotpoints / folds")
+            .clicked()
+        {
+            apply_now = true;
+        }
+    });
+
+    if !info.varying_headers.is_empty() {
+        let summary_txt: Vec<String> = info
+            .varying_headers
+            .iter()
+            .filter(|h| !matches!(h.field, SegyHeaderField::Inline | SegyHeaderField::Crossline))
+            .take(5)
+            .map(|h| {
+                format!(
+                    "{}: [{}..{}] ({}{})",
+                    h.field.label(),
+                    h.min_val,
+                    h.max_val,
+                    h.unique_values.len(),
+                    if h.total_unique_capped { "+" } else { "" }
+                )
+            })
+            .collect();
+        if !summary_txt.is_empty() {
+            ui.label(
+                RichText::new(format!("Varying: {}", summary_txt.join("  ·  ")))
+                    .size(10.0)
+                    .color(Color32::from_rgb(90, 98, 112)),
+            );
+        }
+    }
+
+    ui.separator();
+    ui.horizontal_wrapped(|ui| {
+        ui.label("X Axis:");
+        render_header_field_picker(ui, ("x_axis", vid), &mut draft.x_axis, Some(&info));
+        ui.add_space(6.0);
+        ui.label("Y Axis:");
+        render_header_field_picker(ui, ("y_axis", vid), &mut draft.y_axis, Some(&info));
+    });
+    ui.horizontal(|ui| {
+        ui.label("Duplicates per (X, Y) bin:");
+        ui.radio_value(
+            &mut draft.duplicate_policy,
+            DuplicatePolicy::First,
+            DuplicatePolicy::First.label(),
+        );
+        ui.radio_value(
+            &mut draft.duplicate_policy,
+            DuplicatePolicy::MeanStack,
+            DuplicatePolicy::MeanStack.label(),
+        );
+    });
+
+    ui.separator();
+    ui.horizontal(|ui| {
+        ui.strong("Trace Header Filters");
+        if ui.small_button("+ Add Filter").clicked() {
+            let default_field = info
+                .varying_headers
+                .iter()
+                .find(|h| {
+                    !matches!(
+                        h.field,
+                        SegyHeaderField::Inline | SegyHeaderField::Crossline
+                    ) && !draft.rules.iter().any(|r| r.field == h.field)
+                })
+                .map(|h| h.field.clone())
+                .unwrap_or(SegyHeaderField::Offset);
+            let default_val = info
+                .varying_headers
+                .iter()
+                .find(|h| h.field == default_field)
+                .and_then(|h| h.unique_values.first().copied())
+                .unwrap_or(0);
+            draft.rules.push(SegyHeaderFilterRule {
+                enabled: true,
+                field: default_field,
+                op: HeaderFilterOp::Equals(default_val),
+            });
+        }
+    });
+
+    let mut remove_rule: Option<usize> = None;
+    for (ri, rule) in draft.rules.iter_mut().enumerate() {
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut rule.enabled, "");
+            render_header_field_picker(ui, ("rule_field", vid, ri), &mut rule.field, Some(&info));
+
+            let is_eq = matches!(rule.op, HeaderFilterOp::Equals(_));
+            egui::ComboBox::from_id_salt(("rule_op", vid, ri))
+                .selected_text(if is_eq { "=" } else { "Range" })
+                .width(60.0)
+                .show_ui(ui, |ui| {
+                    if ui.selectable_label(is_eq, "=").clicked() && !is_eq {
+                        let v = match rule.op {
+                            HeaderFilterOp::Range { min, .. } => min,
+                            HeaderFilterOp::Equals(x) => x,
+                        };
+                        rule.op = HeaderFilterOp::Equals(v);
+                    }
+                    if ui.selectable_label(!is_eq, "Range").clicked() && is_eq {
+                        let v = match rule.op {
+                            HeaderFilterOp::Equals(x) => x,
+                            HeaderFilterOp::Range { min, .. } => min,
+                        };
+                        rule.op = HeaderFilterOp::Range { min: v, max: v };
+                    }
+                });
+
+            let uniq_opt = info
+                .varying_headers
+                .iter()
+                .find(|h| h.field == rule.field)
+                .map(|h| &h.unique_values);
+
+            match &mut rule.op {
+                HeaderFilterOp::Equals(val) => {
+                    if let Some(uniq) = uniq_opt {
+                        if !uniq.is_empty() {
+                            let pos = uniq.iter().position(|&x| x == *val);
+                            if ui.small_button("◀").on_hover_text("Previous unique value").clicked() {
+                                let next_i = pos.map(|p| p.saturating_sub(1)).unwrap_or(0);
+                                *val = uniq[next_i];
+                                apply_now = true;
+                            }
+                            if ui.small_button("▶").on_hover_text("Next unique value").clicked() {
+                                let next_i = pos
+                                    .map(|p| (p + 1).min(uniq.len() - 1))
+                                    .unwrap_or(0);
+                                *val = uniq[next_i];
+                                apply_now = true;
+                            }
+                        }
+                    }
+                    ui.add(egui::DragValue::new(val).speed(1.0));
+                    if let Some(uniq) = uniq_opt {
+                        if !uniq.is_empty() {
+                            egui::ComboBox::from_id_salt(("rule_val_pick", vid, ri))
+                                .selected_text("Pick")
+                                .width(64.0)
+                                .show_ui(ui, |ui| {
+                                    for &uv in uniq.iter().take(200) {
+                                        if ui.selectable_label(*val == uv, format!("{uv}")).clicked() {
+                                            *val = uv;
+                                            apply_now = true;
+                                        }
+                                    }
+                                });
+                        }
+                    }
+                }
+                HeaderFilterOp::Range { min, max } => {
+                    ui.add(egui::DragValue::new(min).speed(1.0).prefix("min "));
+                    ui.label("..");
+                    ui.add(egui::DragValue::new(max).speed(1.0).prefix("max "));
+                }
+            }
+
+            if ui.small_button("×").on_hover_text("Remove filter rule").clicked() {
+                remove_rule = Some(ri);
+            }
+        });
+    }
+    if let Some(ri) = remove_rule {
+        draft.rules.remove(ri);
+    }
+
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        if ui.button("Apply Filter").clicked() {
+            apply_now = true;
+        }
+        if ui.button("Reset").clicked() {
+            reset_now = true;
+        }
+    });
+
+    let mut changed = false;
+    if reset_now {
+        draft = SegyDimensionFilter::default();
+        apply_now = true;
+    }
+    if apply_now {
+        match vol.source.apply_segy_filter(draft.clone()) {
+            Ok(meta) => {
+                vol.refresh_metadata();
+                *status_msg = format!(
+                    "Applied SEG-Y header filter on {} -> {}×{} grid",
+                    vol.name, meta.nx, meta.ny
+                );
+                changed = true;
+            }
+            Err(e) => {
+                *status_msg = format!("Filter error: {e}");
+            }
+        }
+    }
+
+    ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft));
+    changed
+}
+
+fn render_trace_samples_col(
+    ui: &mut egui::Ui,
+    vol: &SeismicVolume,
+    selected_trace: &mut Option<usize>,
+    cached_trace: &mut Option<(u64, usize, TraceHeader, Vec<f32>)>,
+    ti: usize,
+) {
+    if ti >= vol.n_traces {
+        return;
+    }
+    let vol_id = vol.source.id();
+    let need_load = match cached_trace {
+        Some((cid, cti, _, _)) => *cid != vol_id || *cti != ti,
+        None => true,
+    };
+    if need_load {
+        if let Ok((th, samps)) = vol.read_trace(ti) {
+            *cached_trace = Some((vol_id, ti, th, samps));
+        }
+    }
+    if let Some((_, _, ref th, ref samps)) = *cached_trace {
+        ui.group(|ui| {
+            ui.horizontal(|ui| {
+                ui.heading(format!("Trace #{} Values", ti));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("×").on_hover_text("Close trace values").clicked() {
+                        *selected_trace = None;
+                    }
+                });
+            });
+            ui.label(
+                RichText::new(format!(
+                    "IL {}  |  XL {}  |  CDP {}  |  Offset {}  |  Samples: {}",
+                    th.inline_no, th.crossline_no, th.cdp, th.offset, vol.nz
+                ))
+                .size(11.0)
+                .color(Color32::from_rgb(70, 80, 95)),
+            );
+            ui.separator();
+            egui::ScrollArea::vertical()
+                .id_salt(("trace_vals_scroll", ti))
+                .max_height(500.0)
+                .show(ui, |ui| {
+                    egui::Grid::new("trace_vals_grid")
+                        .striped(true)
+                        .num_columns(3)
+                        .show(ui, |ui| {
+                            ui.strong("Sample");
+                            ui.strong("Z");
+                            ui.strong("Amplitude");
+                            ui.end_row();
+                            for (si, &val) in samps.iter().enumerate() {
+                                let t_ms = vol.t0_ms + (si as f32) * vol.dt_ms;
+                                ui.label(format!("{si}"));
+                                ui.label(format!("{t_ms:.2}"));
+                                ui.label(RichText::new(format!("{val:.6}")).monospace());
+                                ui.end_row();
+                            }
+                        });
+                });
+        });
+    }
+}
+
 pub fn render_headers_view(
     ui: &mut egui::Ui,
     vol: &mut SeismicVolume,
@@ -310,69 +684,169 @@ pub fn render_headers_view(
     trace_page: &mut usize,
     cached_trace: &mut Option<(u64, usize, TraceHeader, Vec<f32>)>,
     status_msg: &mut String,
-) {
+) -> bool {
     const PAGE_SIZE: usize = 100;
     let total_pages = vol.n_traces.max(1).div_ceil(PAGE_SIZE);
     *trace_page = (*trace_page).min(total_pages.saturating_sub(1));
 
+    let kind = vol.source.dataset_kind();
+    let inspection = vol.source.inspect();
+    let mut filter_changed = false;
+
     let n_cols = if selected_trace.is_some() { 3 } else { 2 };
     ui.columns(n_cols, |cols| {
-        cols[0].group(|ui| {
-            ui.horizontal(|ui| {
-                ui.heading("EBCDIC Textual Header");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(format!("{} · {}", vol.backend_label(), vol.geometry_status().label()))
+        if kind == DatasetKind::Segy {
+            cols[0].group(|ui| {
+                ui.horizontal(|ui| {
+                    ui.heading("EBCDIC Textual Header");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} · {} · {}",
+                                kind.label(),
+                                vol.backend_label(),
+                                vol.geometry_status().label()
+                            ))
                             .size(10.5)
                             .color(Color32::from_rgb(0, 76, 151)),
-                    );
+                        );
+                    });
+                });
+                egui::ScrollArea::vertical()
+                    .id_salt("ebcdic_scroll")
+                    .max_height(190.0)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut vol.ebcdic_text)
+                                .font(egui::TextStyle::Monospace)
+                                .desired_rows(10)
+                                .desired_width(f32::INFINITY),
+                        );
+                    });
+                ui.add_space(6.0);
+                ui.heading("Binary Header (400 bytes)");
+                egui::Grid::new("bin_hdr_grid")
+                    .num_columns(2)
+                    .striped(true)
+                    .show(ui, |ui| {
+                        ui.label("Job ID:");
+                        ui.add(egui::DragValue::new(&mut vol.bin_header.job_id));
+                        ui.end_row();
+                        ui.label("Line Number:");
+                        ui.add(egui::DragValue::new(&mut vol.bin_header.line_number));
+                        ui.end_row();
+                        ui.label("Sample Interval (µs):");
+                        if ui
+                            .add(egui::DragValue::new(&mut vol.bin_header.sample_interval_us))
+                            .changed()
+                        {
+                            vol.dt_ms = (vol.bin_header.sample_interval_us.max(100) as f32) / 1000.0;
+                        }
+                        ui.end_row();
+                        ui.label("Samples / Trace:");
+                        ui.label(format!("{}", vol.bin_header.samples_per_trace));
+                        ui.end_row();
+                        ui.label("Data Sample Format:");
+                        ui.add(egui::DragValue::new(&mut vol.bin_header.data_sample_format).range(1..=8));
+                        ui.end_row();
+                        ui.label("Measurement System (1=m, 2=ft):");
+                        ui.add(egui::DragValue::new(&mut vol.bin_header.measurement_system).range(1..=2));
+                        ui.end_row();
+                    });
+                if ui.button("Apply Header Changes").clicked() {
+                    vol.bin_header.sync_to_raw();
+                    *status_msg = "Updated EBCDIC & Binary headers in memory.".to_string();
+                }
+
+                ui.separator();
+                egui::CollapsingHeader::new(
+                    RichText::new("Header Filters").strong(),
+                )
+                .default_open(
+                    vol.source
+                        .segy_multidim_info()
+                        .map(|i| i.estimated_max_fold > 1)
+                        .unwrap_or(false),
+                )
+                .show(ui, |ui| {
+                    if render_segy_filter_panel(ui, vol, status_msg) {
+                        filter_changed = true;
+                    }
                 });
             });
-            egui::ScrollArea::vertical()
-                .id_salt("ebcdic_scroll")
-                .max_height(260.0)
-                .show(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::multiline(&mut vol.ebcdic_text)
-                        .font(egui::TextStyle::Monospace)
-                        .desired_rows(14)
-                        .desired_width(f32::INFINITY),
-                );
-            });
-            ui.add_space(6.0);
-            ui.heading("Binary Header (400 bytes)");
-            egui::Grid::new("bin_hdr_grid").num_columns(2).striped(true).show(ui, |ui| {
-                ui.label("Job ID:");
-                ui.add(egui::DragValue::new(&mut vol.bin_header.job_id));
-                ui.end_row();
-                ui.label("Line Number:");
-                ui.add(egui::DragValue::new(&mut vol.bin_header.line_number));
-                ui.end_row();
-                ui.label("Sample Interval (µs):");
-                if ui.add(egui::DragValue::new(&mut vol.bin_header.sample_interval_us)).changed() {
-                    vol.dt_ms = (vol.bin_header.sample_interval_us.max(100) as f32) / 1000.0;
+        } else {
+            cols[0].group(|ui| {
+                ui.horizontal(|ui| {
+                    ui.heading(format!("{} Structure & Hierarchy", kind.label()));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(&inspection.format_summary)
+                                .size(10.5)
+                                .color(Color32::from_rgb(0, 76, 151)),
+                        );
+                    });
+                });
+                ui.separator();
+                egui::Grid::new("insp_struct_grid")
+                    .num_columns(2)
+                    .striped(true)
+                    .show(ui, |ui| {
+                        ui.strong("Path / Node");
+                        ui.strong("Description");
+                        ui.end_row();
+                        for (path, desc) in &inspection.structure_tree {
+                            ui.label(RichText::new(path).monospace().strong());
+                            ui.label(desc);
+                            ui.end_row();
+                        }
+                    });
+
+                ui.add_space(8.0);
+                ui.heading("Properties & Coordinates");
+                egui::ScrollArea::vertical()
+                    .id_salt("insp_props_scroll")
+                    .max_height(210.0)
+                    .show(ui, |ui| {
+                        egui::Grid::new("insp_props_grid")
+                            .num_columns(2)
+                            .striped(true)
+                            .show(ui, |ui| {
+                                for (k, v) in &inspection.properties {
+                                    ui.strong(k);
+                                    ui.label(v);
+                                    ui.end_row();
+                                }
+                            });
+                    });
+
+                if let Some(ref json) = inspection.raw_metadata_json {
+                    ui.add_space(8.0);
+                    ui.heading("Metadata Attributes / Schema JSON");
+                    let mut json_view = json.clone();
+                    egui::ScrollArea::vertical()
+                        .id_salt("insp_json_scroll")
+                        .max_height(220.0)
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::TextEdit::multiline(&mut json_view)
+                                    .font(egui::TextStyle::Monospace)
+                                    .desired_rows(12)
+                                    .desired_width(f32::INFINITY),
+                            );
+                        });
                 }
-                ui.end_row();
-                ui.label("Samples / Trace:");
-                ui.label(format!("{}", vol.bin_header.samples_per_trace));
-                ui.end_row();
-                ui.label("Data Sample Format:");
-                ui.add(egui::DragValue::new(&mut vol.bin_header.data_sample_format).range(1..=8));
-                ui.end_row();
-                ui.label("Measurement System (1=m, 2=ft):");
-                ui.add(egui::DragValue::new(&mut vol.bin_header.measurement_system).range(1..=2));
-                ui.end_row();
             });
-            if ui.button("Apply Header Changes").clicked() {
-                vol.bin_header.sync_to_raw();
-                *status_msg = "Updated EBCDIC & Binary headers in memory.".to_string();
-            }
-        });
+        }
 
         cols[1].group(|ui| {
             let page_start = *trace_page * PAGE_SIZE;
             ui.horizontal(|ui| {
-                ui.heading(format!("Trace Headers ({} traces)", vol.n_traces));
+                let title = if kind == DatasetKind::Segy {
+                    format!("Trace Headers ({} traces)", vol.n_traces)
+                } else {
+                    format!("Coordinate & Trace Index ({} traces)", vol.n_traces)
+                };
+                ui.heading(title);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("▶").on_hover_text("Next page").clicked() && *trace_page + 1 < total_pages {
                         *trace_page += 1;
@@ -387,7 +861,7 @@ pub fn render_headers_view(
                 });
             });
             ui.label(
-                RichText::new("Out-of-core paged view — click a trace row to load & inspect its samples")
+                RichText::new("Out-of-core paged view — click a row to load & inspect trace samples")
                     .size(10.5)
                     .color(Color32::GRAY),
             );
@@ -448,57 +922,10 @@ pub fn render_headers_view(
         });
 
         if let Some(ti) = *selected_trace {
-            if ti < vol.n_traces && cols.len() > 2 {
-                let vol_id = vol.source.id();
-                let need_load = match cached_trace {
-                    Some((cid, cti, _, _)) => *cid != vol_id || *cti != ti,
-                    None => true,
-                };
-                if need_load {
-                    if let Ok((th, samps)) = vol.read_trace(ti) {
-                        *cached_trace = Some((vol_id, ti, th, samps));
-                    }
-                }
-                if let Some((_, _, ref th, ref samps)) = *cached_trace {
-                    cols[2].group(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.heading(format!("Trace #{} Values", th.trace_seq_line));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("×").on_hover_text("Close trace values").clicked() {
-                                    *selected_trace = None;
-                                }
-                            });
-                        });
-                        ui.label(
-                            RichText::new(format!(
-                                "IL {}  |  XL {}  |  CDP {}  |  Offset {}  |  Samples: {}",
-                                th.inline_no, th.crossline_no, th.cdp, th.offset, vol.nz
-                            ))
-                            .size(11.0)
-                            .color(Color32::from_rgb(70, 80, 95)),
-                        );
-                        ui.separator();
-                        egui::ScrollArea::vertical()
-                            .id_salt(("trace_vals_scroll", ti))
-                            .max_height(500.0)
-                            .show(ui, |ui| {
-                                egui::Grid::new("trace_vals_grid").striped(true).num_columns(3).show(ui, |ui| {
-                                    ui.strong("Sample");
-                                    ui.strong("Z");
-                                    ui.strong("Amplitude");
-                                    ui.end_row();
-                                    for (si, &val) in samps.iter().enumerate() {
-                                        let t_ms = vol.t0_ms + (si as f32) * vol.dt_ms;
-                                        ui.label(format!("{si}"));
-                                        ui.label(format!("{t_ms:.2}"));
-                                        ui.label(RichText::new(format!("{val:.6}")).monospace());
-                                        ui.end_row();
-                                    }
-                                });
-                            });
-                    });
-                }
+            if cols.len() > 2 {
+                render_trace_samples_col(&mut cols[2], vol, selected_trace, cached_trace, ti);
             }
         }
     });
+    filter_changed
 }

@@ -3,10 +3,10 @@ use crate::segy::{SeismicVolume, Slice2D, SliceAxis};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Stroke, Vec2};
 
 pub struct Cube3DSlices<'a> {
-    pub inline: Option<&'a Slice2D>,
-    pub xline: Option<&'a Slice2D>,
-    pub time: Option<&'a Slice2D>,
-    pub cut: Option<&'a Slice2D>,
+    pub inline: Option<(&'a Slice2D, usize)>,
+    pub xline: Option<(&'a Slice2D, usize)>,
+    pub time: Option<(&'a Slice2D, usize)>,
+    pub cut: Option<(&'a Slice2D, f32, f32, f32)>,
     pub loading: bool,
 }
 
@@ -213,18 +213,22 @@ pub fn render_cube_3d(
     let res_u = 38usize;
     let res_v = 38usize;
 
+    let eff_inline = slices.inline.map(|(_, i)| i).unwrap_or(inline_idx);
+    let eff_xline = slices.xline.map(|(_, i)| i).unwrap_or(xline_idx);
+    let eff_time = slices.time.map(|(_, i)| i).unwrap_or(time_idx);
+
     let u_inline = if vol.nx > 1 {
-        inline_idx as f32 / (vol.nx - 1) as f32
+        eff_inline as f32 / (vol.nx - 1) as f32
     } else {
         0.5
     };
     let v_xline = if vol.ny > 1 {
-        xline_idx as f32 / (vol.ny - 1) as f32
+        eff_xline as f32 / (vol.ny - 1) as f32
     } else {
         0.5
     };
     let w_time = if vol.nz > 1 {
-        time_idx as f32 / (vol.nz - 1) as f32
+        eff_time as f32 / (vol.nz - 1) as f32
     } else {
         0.5
     };
@@ -265,7 +269,7 @@ pub fn render_cube_3d(
 
     // 1. Inline slice (constant u = u_inline)
     if state.show_inline {
-        if let Some(sl) = slices.inline {
+        if let Some((sl, _)) = slices.inline {
             let u_max_v = if state.cutaway_mode { v_xline } else { 1.0 };
             add_grid_slice(res_u, res_v, &|s, t| {
                 let v = s * u_max_v;
@@ -279,7 +283,7 @@ pub fn render_cube_3d(
 
     // 2. Crossline slice (constant v = v_xline)
     if state.show_xline {
-        if let Some(sl) = slices.xline {
+        if let Some((sl, _)) = slices.xline {
             let u_max = if state.cutaway_mode { u_inline } else { 1.0 };
             add_grid_slice(res_u, res_v, &|s, t| {
                 let u = s * u_max;
@@ -293,7 +297,7 @@ pub fn render_cube_3d(
 
     // 3. Time slice (constant w = w_time)
     if state.show_time {
-        if let Some(sl) = slices.time {
+        if let Some((sl, _)) = slices.time {
             add_grid_slice(res_u, res_v, &|s, t| {
                 let u = s;
                 let v = t;
@@ -306,14 +310,14 @@ pub fn render_cube_3d(
 
     // 4. Arbitrary Cut Plane (oblique / vertical slice through the cube)
     if state.show_cut {
-        if let Some(sl) = slices.cut {
-            let az = state.cut_az_deg.to_radians();
-            let dip = state.cut_dip_deg.to_radians();
+        if let Some((sl, cut_az, cut_dip, cut_off)) = slices.cut {
+            let az = cut_az.to_radians();
+            let dip = cut_dip.to_radians();
             let dir_x = az.cos();
             let dir_y = az.sin();
             let norm_x = -dir_y;
             let norm_y = dir_x;
-            let off = state.cut_offset.clamp(-0.45, 0.45);
+            let off = cut_off.clamp(-0.45, 0.45);
             let dip_shift = dip.tan() * 0.35;
 
             add_grid_slice(res_u, res_v, &|s, t| {
@@ -402,13 +406,17 @@ pub fn render_cube_3d(
     }
 
     if state.show_cut {
-        let az = state.cut_az_deg.to_radians();
-        let dip = state.cut_dip_deg.to_radians();
+        let (eff_az, eff_dip, eff_off) = slices
+            .cut
+            .map(|(_, az, dip, off)| (az, dip, off))
+            .unwrap_or((state.cut_az_deg, state.cut_dip_deg, state.cut_offset));
+        let az = eff_az.to_radians();
+        let dip = eff_dip.to_radians();
         let dir_x = az.cos();
         let dir_y = az.sin();
         let norm_x = -dir_y;
         let norm_y = dir_x;
-        let off = state.cut_offset.clamp(-0.45, 0.45);
+        let off = eff_off.clamp(-0.45, 0.45);
         let dip_shift = dip.tan() * 0.35;
         let pt = |ss: f32, w: f32| {
             let u = (0.5 + ss * dir_x + off * norm_x + (w - 0.5) * dip_shift * norm_x).clamp(0.0, 1.0);
