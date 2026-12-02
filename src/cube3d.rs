@@ -418,7 +418,8 @@ pub fn render_cube_3d(
         state.yaw_deg,
         state.pitch_deg
     );
-    let pill_galley = painter.layout_no_wrap(pill_text, FontId::proportional(11.0), Color32::from_rgb(55, 62, 74));
+    let pill_fg = Color32::from_rgb(55, 62, 74);
+    let pill_galley = painter.layout_no_wrap(pill_text, FontId::proportional(11.0), pill_fg);
     let pill_rect = Rect::from_min_size(
         Pos2::new(rect.right() - pill_galley.size().x - 24.0, rect.bottom() - 28.0),
         Vec2::new(pill_galley.size().x + 14.0, 20.0),
@@ -427,8 +428,8 @@ pub fn render_cube_3d(
         pill_rect,
         4.0,
         Color32::from_rgba_unmultiplied(255, 255, 255, 230),
-        Stroke::new(1.0, Color32::from_rgb(214, 220, 230)),
+        Stroke::new(1.0_f32, Color32::from_rgb(214, 220, 230)),
     );
-    painter.galley(pill_rect.min + Vec2::new(7.0, 3.0), pill_galley, Color32::from_rgb(55, 62, 74));
+    painter.galley(pill_rect.min + Vec2::new(7.0, 3.0), pill_galley, pill_fg);
     view_changed
 }

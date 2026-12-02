@@ -75,49 +75,31 @@ impl ClipMode {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum PhysicalUnit {
-    Amplitude,
-    VelocityMs,
-    VelocityKms,
-    DensityGcm3,
-    DensityKgm3,
-    Impedance,
-    Gradient,
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum BlendMode {
+    Alpha,
+    WiggleOverColor,
+    SwipeCurtain,
+    Checkerboard,
+    Interleaved,
 }
 
-impl PhysicalUnit {
-    pub const ALL: [PhysicalUnit; 7] = [
-        PhysicalUnit::Amplitude,
-        PhysicalUnit::VelocityMs,
-        PhysicalUnit::VelocityKms,
-        PhysicalUnit::DensityGcm3,
-        PhysicalUnit::DensityKgm3,
-        PhysicalUnit::Impedance,
-        PhysicalUnit::Gradient,
+impl BlendMode {
+    pub const ALL: [BlendMode; 5] = [
+        BlendMode::Alpha,
+        BlendMode::WiggleOverColor,
+        BlendMode::SwipeCurtain,
+        BlendMode::Checkerboard,
+        BlendMode::Interleaved,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
-            PhysicalUnit::Amplitude => "Amplitude",
-            PhysicalUnit::VelocityMs => "m/s",
-            PhysicalUnit::VelocityKms => "km/s",
-            PhysicalUnit::DensityGcm3 => "g/cm³",
-            PhysicalUnit::DensityKgm3 => "kg/m³",
-            PhysicalUnit::Impedance => "kg/(m²·s)",
-            PhysicalUnit::Gradient => "Gradient",
-        }
-    }
-
-    pub fn short_unit(self) -> &'static str {
-        match self {
-            PhysicalUnit::Amplitude => "",
-            PhysicalUnit::VelocityMs => "m/s",
-            PhysicalUnit::VelocityKms => "km/s",
-            PhysicalUnit::DensityGcm3 => "g/cm³",
-            PhysicalUnit::DensityKgm3 => "kg/m³",
-            PhysicalUnit::Impedance => "kg/(m²·s)",
-            PhysicalUnit::Gradient => "grad",
+            BlendMode::Alpha => "Alpha",
+            BlendMode::WiggleOverColor => "Wiggle / Color",
+            BlendMode::SwipeCurtain => "Swipe Curtain",
+            BlendMode::Checkerboard => "Checkerboard",
+            BlendMode::Interleaved => "Interleaved",
         }
     }
 }

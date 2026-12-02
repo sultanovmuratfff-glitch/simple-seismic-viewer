@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::cube3d::Cube3DState;
-use crate::dsp::{ClipMode, Colormap, PhysicalUnit};
+use crate::dsp::{BlendMode, ClipMode, Colormap};
 use crate::segy::SliceAxis;
 
 const CONFIG_VERSION: &str = "VISCOPUPPY_CONFIG_V2";
@@ -24,7 +24,6 @@ pub struct SavedWindowObject {
     pub show_color: bool,
     pub show_wiggle: bool,
     pub reversed_polarity: bool,
-    pub unit: PhysicalUnit,
 }
 
 #[derive(Clone, Debug)]
@@ -48,6 +47,13 @@ pub struct SavedWindow {
     pub show_timelines: bool,
     pub show_header_plot: bool,
     pub reversed_polarity: bool,
+    pub blend_mode: BlendMode,
+    pub blend_alpha: f32,
+    pub blend_swipe_pos: f32,
+    pub blend_swipe_vertical: bool,
+    pub blend_checker_cells: usize,
+    pub blend_interleave_traces: usize,
+    pub blend_invert: bool,
     pub state_3d: Cube3DState,
     pub items: Vec<SavedWindowObject>,
 }
@@ -69,7 +75,6 @@ pub struct FolderConfig {
 
 #[derive(Clone, Debug)]
 pub struct AppConfig {
-    pub theme_dark: bool,
     pub show_sidebar: bool,
     pub sidebar_width: f32,
     pub last_folder: Option<String>,
@@ -79,7 +84,6 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            theme_dark: false,
             show_sidebar: true,
             sidebar_width: 220.0,
             last_folder: None,
@@ -211,27 +215,23 @@ fn u8_to_clip_mode(v: u8) -> ClipMode {
     }
 }
 
-fn unit_to_u8(u: PhysicalUnit) -> u8 {
-    match u {
-        PhysicalUnit::Amplitude => 0,
-        PhysicalUnit::VelocityMs => 1,
-        PhysicalUnit::VelocityKms => 2,
-        PhysicalUnit::DensityGcm3 => 3,
-        PhysicalUnit::DensityKgm3 => 4,
-        PhysicalUnit::Impedance => 5,
-        PhysicalUnit::Gradient => 6,
+fn blend_mode_to_u8(m: BlendMode) -> u8 {
+    match m {
+        BlendMode::Alpha => 0,
+        BlendMode::WiggleOverColor => 1,
+        BlendMode::SwipeCurtain => 2,
+        BlendMode::Checkerboard => 3,
+        BlendMode::Interleaved => 4,
     }
 }
 
-fn u8_to_unit(v: u8) -> PhysicalUnit {
+fn u8_to_blend_mode(v: u8) -> BlendMode {
     match v {
-        1 => PhysicalUnit::VelocityMs,
-        2 => PhysicalUnit::VelocityKms,
-        3 => PhysicalUnit::DensityGcm3,
-        4 => PhysicalUnit::DensityKgm3,
-        5 => PhysicalUnit::Impedance,
-        6 => PhysicalUnit::Gradient,
-        _ => PhysicalUnit::Amplitude,
+        1 => BlendMode::WiggleOverColor,
+        2 => BlendMode::SwipeCurtain,
+        3 => BlendMode::Checkerboard,
+        4 => BlendMode::Interleaved,
+        _ => BlendMode::Alpha,
     }
 }
 
@@ -282,7 +282,6 @@ impl AppConfig {
         let mut out = String::new();
         out.push_str(CONFIG_VERSION);
         out.push('\n');
-        out.push_str(&format!("THEME|{}\n", if self.theme_dark { 1 } else { 0 }));
         out.push_str(&format!("SIDEBAR|{}|{:.1}\n", if self.show_sidebar { 1 } else { 0 }, self.sidebar_width));
         if let Some(lf) = &self.last_folder {
             out.push_str(&format!("LAST_FOLDER|{}\n", escape_field(lf)));
@@ -300,7 +299,7 @@ impl AppConfig {
                 ));
                 for (wini, win) in ws.windows.iter().enumerate() {
                     out.push_str(&format!(
-                        "WIN|{}|{}|{}|{:.2}|{}|{}|{}|{}|{}|{}|{:.3}|{:.3}|{}|{}|{}|{}|{}|{}|{:.4}|{:.4}|{:.4}|{}|{}|{}|{}|{}|{}|{:.3}|{:.3}|{:.3}|{}|{}\n",
+                        "WIN|{}|{}|{}|{:.2}|{}|{}|{}|{}|{}|{}|{:.3}|{:.3}|{}|{}|{}|{}|{}|{}|{:.4}|{:.4}|{:.4}|{}|{}|{}|{}|{}|{}|{:.3}|{:.3}|{:.3}|{}|{}|{}|{:.3}|{:.3}|{}|{}|{}|{}\n",
                         wini,
                         if win.render_3d { 1 } else { 0 },
                         if win.show_subpanel { 1 } else { 0 },
@@ -333,10 +332,17 @@ impl AppConfig {
                         win.state_3d.cut_offset,
                         if win.true_aspect_ratio { 1 } else { 0 },
                         if win.show_colorbar { 1 } else { 0 },
+                        blend_mode_to_u8(win.blend_mode),
+                        win.blend_alpha,
+                        win.blend_swipe_pos,
+                        if win.blend_swipe_vertical { 1 } else { 0 },
+                        win.blend_checker_cells,
+                        win.blend_interleave_traces,
+                        if win.blend_invert { 1 } else { 0 },
                     ));
                     for item in &win.items {
                         out.push_str(&format!(
-                            "OBJ|{}|{}|{:.4}|{}|{:.4}|{:.4}|{}|{:.2}|{}|{}|{}|{}|{}|{:.2}|{}\n",
+                            "OBJ|{}|{}|{:.4}|{}|{:.4}|{:.4}|{}|{:.2}|{}|{}|{}|{}|{}|{:.2}\n",
                             escape_field(&item.file_name),
                             if item.visible { 1 } else { 0 },
                             item.gain,
@@ -351,7 +357,6 @@ impl AppConfig {
                             if item.reversed_polarity { 1 } else { 0 },
                             clip_mode_to_u8(item.clip_mode),
                             item.clip_percentile,
-                            unit_to_u8(item.unit),
                         ));
                     }
                 }
@@ -373,9 +378,7 @@ impl AppConfig {
         for line in lines {
             let parts: Vec<&str> = line.split('|').collect();
             match parts.first().copied() {
-                Some("THEME") if parts.len() >= 2 => {
-                    cfg.theme_dark = parts[1] == "1";
-                }
+                Some("THEME") => {}
                 Some("SIDEBAR") if parts.len() >= 3 => {
                     cfg.show_sidebar = parts[1] == "1";
                     let sw = parts[2].parse::<f32>().ok()?;
@@ -458,6 +461,35 @@ impl AppConfig {
                         show_timelines: parts[16] == "1",
                         show_header_plot: parts[17] == "1",
                         reversed_polarity: parts[18] == "1",
+                        blend_mode: parts
+                            .get(33)
+                            .and_then(|p| p.parse::<u8>().ok())
+                            .map(u8_to_blend_mode)
+                            .unwrap_or(BlendMode::Alpha),
+                        blend_alpha: parts
+                            .get(34)
+                            .and_then(|p| p.parse::<f32>().ok())
+                            .filter(|v| v.is_finite())
+                            .map(|v| v.clamp(0.0, 1.0))
+                            .unwrap_or(0.5),
+                        blend_swipe_pos: parts
+                            .get(35)
+                            .and_then(|p| p.parse::<f32>().ok())
+                            .filter(|v| v.is_finite())
+                            .map(|v| v.clamp(0.02, 0.98))
+                            .unwrap_or(0.5),
+                        blend_swipe_vertical: parts.get(36).map(|&p| p == "1").unwrap_or(true),
+                        blend_checker_cells: parts
+                            .get(37)
+                            .and_then(|p| p.parse::<usize>().ok())
+                            .map(|v| v.clamp(2, 64))
+                            .unwrap_or(8),
+                        blend_interleave_traces: parts
+                            .get(38)
+                            .and_then(|p| p.parse::<usize>().ok())
+                            .map(|v| v.clamp(1, 500))
+                            .unwrap_or(10),
+                        blend_invert: parts.get(39).map(|&p| p == "1").unwrap_or(false),
                         state_3d: st3,
                         items: Vec::new(),
                     });
@@ -490,7 +522,7 @@ impl AppConfig {
                         )
                     };
                     let custom_clip_legacy = parts[4] == "1";
-                    let (clip_mode, clip_percentile, unit) = if parts.len() >= 16 {
+                    let (clip_mode, clip_percentile) = if parts.len() >= 15 {
                         (
                             u8_to_clip_mode(parts[13].parse::<u8>().ok()?),
                             parts[14]
@@ -499,7 +531,6 @@ impl AppConfig {
                                 .filter(|v| v.is_finite())
                                 .unwrap_or(99.0)
                                 .clamp(50.0, 100.0),
-                            u8_to_unit(parts[15].parse::<u8>().ok()?),
                         )
                     } else {
                         (
@@ -509,7 +540,6 @@ impl AppConfig {
                                 ClipMode::SymmetricPercentile
                             },
                             99.0,
-                            PhysicalUnit::Amplitude,
                         )
                     };
                     win.items.push(SavedWindowObject {
@@ -527,7 +557,6 @@ impl AppConfig {
                         show_color,
                         show_wiggle,
                         reversed_polarity,
-                        unit,
                     });
                 }
                 _ => {}
@@ -562,6 +591,13 @@ mod tests {
             show_timelines: false,
             show_header_plot: false,
             reversed_polarity: false,
+            blend_mode: BlendMode::SwipeCurtain,
+            blend_alpha: 0.35,
+            blend_swipe_pos: 0.62,
+            blend_swipe_vertical: false,
+            blend_checker_cells: 12,
+            blend_interleave_traces: 16,
+            blend_invert: true,
             state_3d: Cube3DState::default(),
             items,
         }
@@ -584,7 +620,6 @@ mod tests {
             show_color: true,
             show_wiggle: false,
             reversed_polarity: true,
-            unit: PhysicalUnit::VelocityMs,
         };
         let obj2 = SavedWindowObject {
             file_name: "rtm_image.sgy".to_string(),
@@ -601,7 +636,6 @@ mod tests {
             show_color: false,
             show_wiggle: true,
             reversed_polarity: false,
-            unit: PhysicalUnit::DensityGcm3,
         };
 
         let mut cfg = AppConfig::default();
@@ -629,7 +663,6 @@ mod tests {
         assert_eq!(items[0].cmap, Colormap::Turbo);
         assert_eq!(items[0].clip_mode, ClipMode::AsymmetricPercentile);
         assert!((items[0].clip_percentile - 99.5).abs() < 0.05);
-        assert_eq!(items[0].unit, PhysicalUnit::VelocityMs);
         assert!(items[0].show_color);
         assert!(!items[0].show_wiggle);
         assert!(items[0].reversed_polarity);
@@ -637,11 +670,18 @@ mod tests {
         assert_eq!(items[1].file_name, "rtm_image.sgy");
         assert_eq!(items[1].cmap, Colormap::Viridis);
         assert_eq!(items[1].clip_mode, ClipMode::Manual);
-        assert_eq!(items[1].unit, PhysicalUnit::DensityGcm3);
         assert!(!items[1].show_color);
         assert!(items[1].show_wiggle);
         assert!(!items[1].reversed_polarity);
         assert!(fcfg.workspaces[0].windows[0].show_colorbar);
+        let pwin = &fcfg.workspaces[0].windows[0];
+        assert_eq!(pwin.blend_mode, BlendMode::SwipeCurtain);
+        assert!((pwin.blend_alpha - 0.35).abs() < 0.01);
+        assert!((pwin.blend_swipe_pos - 0.62).abs() < 0.01);
+        assert!(!pwin.blend_swipe_vertical);
+        assert_eq!(pwin.blend_checker_cells, 12);
+        assert_eq!(pwin.blend_interleave_traces, 16);
+        assert!(pwin.blend_invert);
     }
 
     #[test]
@@ -657,7 +697,15 @@ OBJ|legacy_data.sgy|1|1.0000|0|-1.0000|1.0000|0|200.00
 ";
         let parsed = AppConfig::parse(legacy).expect("legacy config should parse");
         let fcfg = parsed.folders.get("/tmp/legacy").expect("folder missing");
-        let item = &fcfg.workspaces[0].windows[0].items[0];
+        let pwin = &fcfg.workspaces[0].windows[0];
+        assert_eq!(pwin.blend_mode, BlendMode::Alpha);
+        assert!((pwin.blend_alpha - 0.5).abs() < 0.01);
+        assert!((pwin.blend_swipe_pos - 0.5).abs() < 0.01);
+        assert!(pwin.blend_swipe_vertical);
+        assert_eq!(pwin.blend_checker_cells, 8);
+        assert_eq!(pwin.blend_interleave_traces, 10);
+        assert!(!pwin.blend_invert);
+        let item = &pwin.items[0];
         assert_eq!(item.file_name, "legacy_data.sgy");
         assert_eq!(item.cmap, Colormap::BlueWhiteRed);
         assert!(item.show_wiggle);
