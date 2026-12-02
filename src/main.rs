@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod cache;
+mod cloud;
 mod config;
 mod cube3d;
 mod derived;
@@ -11,14 +12,21 @@ mod seismic2d;
 mod series4d;
 mod storage;
 mod views;
+mod zarr_ooc;
 
 use cache::CacheManager;
+use cloud::{
+    build_object_store, discover_remote_folder, CloudAuthConfig, ObjectStoreByteStore,
+    RemoteFormatHint,
+};
 use config::{AppConfig, FolderConfig, SavedSeries4D, SavedWindow, SavedWindowObject, SavedWorkspace};
 use cube3d::{render_cube_3d, Cube3DSlices, Cube3DState};
 use derived::{DiffMetric, LazyDerivedSource};
 use dsp::{apply_bandpass, apply_rms_agc, compute_trace_fft, BlendMode, ClipMode, Colormap};
 use eframe::egui::{self, Color32, FontId, Key, Pos2, Rect, RichText, Stroke, Vec2};
+use futures::stream::{self, StreamExt};
 use segy::{SeismicVolume, Slice2D, SliceAxis, TraceHeader};
+use segy_ooc::SegyOutOfCoreSource;
 use seismic2d::{render_seismic_2d, LayerRenderInput, Seismic2DState, Trace1DState};
 use series4d::Series4D;
 use std::collections::{hash_map::DefaultHasher, HashMap};
@@ -27,15 +35,59 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use storage::{
-    GeometryStatus, IndexJobHandle, LocalIoMode, SliceRequestKey, SliceScheduler, SliceSlotId,
+    DatasetKind, GeometryStatus, IndexJobHandle, LocalIoMode, NetworkTelemetry, OpenFolderJobHandle,
+    SliceRequestKey, SliceScheduler, SliceSlotId,
 };
+use zarr_ooc::ZarrMdioSource;
+
+fn is_symlink_path(p: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(p)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+fn is_zarr_or_mdio_dir(p: &std::path::Path) -> bool {
+    p.is_dir()
+        && (p.join("zarr.json").exists() || p.join(".zgroup").exists() || p.join(".zarray").exists())
+}
+
+fn has_segy_ext(p: &std::path::Path) -> bool {
+    p.extension()
+        .and_then(|s| s.to_str())
+        .map(|ext| matches!(ext.to_ascii_lowercase().as_str(), "sgy" | "segy"))
+        .unwrap_or(false)
+}
+
+fn is_segy_file_or_link(p: &std::path::Path) -> bool {
+    let Ok(meta) = std::fs::metadata(p) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    if has_segy_ext(p) {
+        return true;
+    }
+    std::fs::canonicalize(p)
+        .map(|canon| has_segy_ext(&canon))
+        .unwrap_or(false)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum RemoteDialogKind {
+    S3,
+    Gcs,
+    Http,
+}
 
 #[cfg(target_os = "macos")]
 struct MacMenuBar {
     menu: muda::Menu,
     initialized: bool,
-    open_id: muda::MenuId,
     open_folder_id: muda::MenuId,
+    open_s3_id: muda::MenuId,
+    open_gcs_id: muda::MenuId,
+    open_http_id: muda::MenuId,
     save_id: muda::MenuId,
     export_id: muda::MenuId,
     reset_config_id: muda::MenuId,
@@ -74,12 +126,18 @@ impl MacMenuBar {
         let _ = app_menu.append(&muda::PredefinedMenuItem::quit(Some("Quit ViscopuppyViewer")));
 
         let file_menu = muda::Submenu::new("File", true);
-        let open_item = muda::MenuItem::new(
-            "Open SEG-Y...",
+        let open_folder_item = muda::MenuItem::new(
+            "Open Local Folder...",
             true,
             Some(Accelerator::new(Some(Modifiers::SUPER), Code::KeyO)),
         );
-        let open_folder_item = muda::MenuItem::new("Open Folder...", true, None);
+        let open_s3_item = muda::MenuItem::new(
+            "Open S3 Folder...",
+            true,
+            Some(Accelerator::new(Some(Modifiers::SUPER | Modifiers::SHIFT), Code::KeyO)),
+        );
+        let open_gcs_item = muda::MenuItem::new("Open GCS Folder...", true, None);
+        let open_http_item = muda::MenuItem::new("Open HTTP(S) Folder...", true, None);
         let save_item = muda::MenuItem::new(
             "Save Active SEG-Y...",
             true,
@@ -91,8 +149,10 @@ impl MacMenuBar {
             Some(Accelerator::new(Some(Modifiers::SUPER), Code::KeyE)),
         );
         let _ = file_menu.append_items(&[
-            &open_item,
             &open_folder_item,
+            &open_s3_item,
+            &open_gcs_item,
+            &open_http_item,
             &muda::PredefinedMenuItem::separator(),
             &save_item,
             &export_item,
@@ -162,8 +222,10 @@ impl MacMenuBar {
         Self {
             menu,
             initialized: false,
-            open_id: open_item.id().clone(),
             open_folder_id: open_folder_item.id().clone(),
+            open_s3_id: open_s3_item.id().clone(),
+            open_gcs_id: open_gcs_item.id().clone(),
+            open_http_id: open_http_item.id().clone(),
             save_id: save_item.id().clone(),
             export_id: export_item.id().clone(),
             reset_config_id: reset_config_item.id().clone(),
@@ -495,6 +557,8 @@ impl Default for Scrubber4DState {
     }
 }
 
+type Cached3DSliceEntry = (usize, f32, f32, f32, Arc<Slice2D>);
+
 struct ViewportWindow {
     id: usize,
     render_3d: bool,
@@ -513,6 +577,7 @@ struct ViewportWindow {
     scrubber_4d: Scrubber4DState,
     cached_slices: HashMap<usize, (u64, Slice2D)>,
     last_valid_slices: HashMap<usize, Slice2D>,
+    last_valid_3d_slices: HashMap<(u64, u64, u8), Cached3DSliceEntry>,
 }
 
 impl ViewportWindow {
@@ -535,6 +600,7 @@ impl ViewportWindow {
             scrubber_4d: Scrubber4DState::default(),
             cached_slices: HashMap::new(),
             last_valid_slices: HashMap::new(),
+            last_valid_3d_slices: HashMap::new(),
         }
     }
 
@@ -643,12 +709,21 @@ impl WorkspaceTab {
 struct GViewerApp {
     volumes: Vec<SeismicVolume>,
     cache_manager: Arc<CacheManager>,
+    network_telemetry: Arc<NetworkTelemetry>,
     scheduler: SliceScheduler,
     egui_ctx: egui::Context,
     local_io_mode: LocalIoMode,
     ram_budget_mb: usize,
     disk_budget_mb: u64,
     show_cache_window: bool,
+    active_remote_dialog: Option<RemoteDialogKind>,
+    remote_s3_cfg: CloudAuthConfig,
+    remote_gcs_cfg: CloudAuthConfig,
+    remote_http_cfg: CloudAuthConfig,
+    remote_error: Option<String>,
+    watched_remote_cfg: Option<CloudAuthConfig>,
+    nd_filter_vol_idx: Option<usize>,
+    open_jobs: Vec<(String, bool, OpenFolderJobHandle)>,
     index_jobs: HashMap<u64, IndexJobHandle>,
     series_4d: Vec<Series4D>,
     file_mtimes: HashMap<PathBuf, std::time::SystemTime>,
@@ -706,6 +781,31 @@ struct GViewerApp {
     mac_menu: MacMenuBar,
 }
 
+fn process_slice_for_display(
+    raw: &Slice2D,
+    bp_enabled: bool,
+    bp_freqs: [f32; 4],
+    agc_enabled: bool,
+    agc_win_ms: f32,
+) -> Slice2D {
+    let mut slice = raw.clone();
+    if bp_enabled && slice.rows >= 4 && !slice.is_time_slice {
+        let dt = slice.row_step_ms.max(0.05);
+        for tr in slice.data.chunks_exact_mut(slice.rows) {
+            apply_bandpass(tr, dt, bp_freqs[0], bp_freqs[1], bp_freqs[2], bp_freqs[3]);
+        }
+    }
+    if agc_enabled && slice.rows > 2 {
+        let hw = ((agc_win_ms / 2.0) / slice.row_step_ms.max(0.1))
+            .round()
+            .max(2.0) as usize;
+        for tr in slice.data.chunks_exact_mut(slice.rows) {
+            apply_rms_agc(tr, hw);
+        }
+    }
+    slice
+}
+
 impl GViewerApp {
     fn apply_theme(ctx: &egui::Context) {
         let mut visuals = egui::Visuals::light();
@@ -749,12 +849,21 @@ impl GViewerApp {
         let mut app = Self {
             volumes: Vec::new(),
             cache_manager: CacheManager::new_default(),
+            network_telemetry: NetworkTelemetry::new(),
             scheduler: SliceScheduler::new(),
             egui_ctx: cc.egui_ctx.clone(),
             local_io_mode: LocalIoMode::Auto,
             ram_budget_mb: 1024,
             disk_budget_mb: 10240,
             show_cache_window: false,
+            active_remote_dialog: None,
+            remote_s3_cfg: CloudAuthConfig::default(),
+            remote_gcs_cfg: CloudAuthConfig::default(),
+            remote_http_cfg: CloudAuthConfig::default(),
+            remote_error: None,
+            watched_remote_cfg: None,
+            nd_filter_vol_idx: None,
+            open_jobs: Vec::new(),
             index_jobs: HashMap::new(),
             series_4d: Vec::new(),
             file_mtimes: HashMap::new(),
@@ -801,7 +910,7 @@ impl GViewerApp {
             headers_cached_trace: None,
             confirm_remove_win_obj: None,
             show_shortcuts: false,
-            status_msg: "Drop SEG-Y files onto any window or use File -> Open SEG-Y".to_string(),
+            status_msg: "Open Local (Cmd+O) / S3 (Cmd+Shift+O) / GCS / HTTP Folder from File menu, or drop a folder".to_string(),
 
             screenshot_path,
             pending_export_png: false,
@@ -1114,6 +1223,65 @@ impl GViewerApp {
         }
     }
 
+    fn register_loaded_volume(&mut self, vol: SeismicVolume, target_win_id: Option<usize>) {
+        self.status_msg = format!(
+            "Loaded {} ({} traces, {} samples @ {:.2} ms · {} · {})",
+            vol.name,
+            vol.n_traces,
+            vol.nz,
+            vol.dt_ms,
+            vol.backend_label(),
+            vol.geometry_status().label()
+        );
+        self.resample_dt = vol.dt_ms;
+        if vol.geometry_status() == GeometryStatus::IrregularUnindexed
+            && vol.source.supports_full_index()
+        {
+            let handle = self
+                .scheduler
+                .spawn_index_job(vol.source.clone(), Some(self.egui_ctx.clone()));
+            self.index_jobs.insert(vol.source.id(), handle);
+        }
+        let vol_uri = vol.source.uri().to_string();
+        let existing_pos = if let Some(ref fp) = vol.file_path {
+            self.volumes
+                .iter()
+                .position(|v| v.file_path.as_deref() == Some(fp.as_path()))
+        } else {
+            self.volumes
+                .iter()
+                .position(|v| v.source.uri() == vol_uri)
+        };
+        if let Some(existing) = existing_pos {
+            let old_id = self.volumes[existing].source.id();
+            if let Some(job) = self.index_jobs.remove(&old_id) {
+                job.cancel.cancel();
+            }
+            self.volumes[existing] = vol;
+            self.data_gen = self.data_gen.wrapping_add(1);
+            self.reprocess_all();
+            return;
+        }
+        self.volumes.push(vol);
+        self.data_gen = self.data_gen.wrapping_add(1);
+        let new_idx = self.volumes.len() - 1;
+        let mid_il = self.volumes[new_idx].nx / 2;
+        let mid_xl = self.volumes[new_idx].ny / 2;
+        let mid_t = self.volumes[new_idx].nz / 2;
+        if self.selected_proj_vol.is_none() {
+            self.selected_proj_vol = Some(new_idx);
+        }
+        if let Some(wid) = target_win_id {
+            if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
+                w.add_volume(new_idx);
+                w.inline_idx = mid_il;
+                w.xline_idx = mid_xl;
+                w.time_idx = mid_t;
+            }
+        }
+        self.reprocess_all();
+    }
+
     fn load_segy_path(&mut self, path: &std::path::Path, target_win_id: Option<usize>) {
         if let Ok(meta) = std::fs::metadata(path) {
             if let Ok(mt) = meta.modified() {
@@ -1121,72 +1289,156 @@ impl GViewerApp {
             }
         }
         match SeismicVolume::open_out_of_core(path, self.local_io_mode, &self.cache_manager) {
-            Ok(vol) => {
-                self.status_msg = format!(
-                    "Loaded {} ({} traces, {} samples @ {:.2} ms · {} · {})",
-                    vol.name,
-                    vol.n_traces,
-                    vol.nz,
-                    vol.dt_ms,
-                    vol.backend_label(),
-                    vol.geometry_status().label()
-                );
-                self.resample_dt = vol.dt_ms;
-                if vol.geometry_status() == GeometryStatus::IrregularUnindexed
-                    && vol.source.supports_full_index()
-                {
-                    let handle = self
-                        .scheduler
-                        .spawn_index_job(vol.source.clone(), Some(self.egui_ctx.clone()));
-                    self.index_jobs.insert(vol.source.id(), handle);
-                }
-                if let Some(existing) = self.volumes.iter().position(|v| v.file_path.as_deref() == Some(path)) {
-                    let old_id = self.volumes[existing].source.id();
-                    if let Some(job) = self.index_jobs.remove(&old_id) {
-                        job.cancel.cancel();
-                    }
-                    self.volumes[existing] = vol;
-                    self.data_gen = self.data_gen.wrapping_add(1);
-                    self.reprocess_all();
-                    return;
-                }
-                self.volumes.push(vol);
-                self.data_gen = self.data_gen.wrapping_add(1);
-                let new_idx = self.volumes.len() - 1;
-                let mid_il = self.volumes[new_idx].nx / 2;
-                let mid_xl = self.volumes[new_idx].ny / 2;
-                let mid_t = self.volumes[new_idx].nz / 2;
-                if self.selected_proj_vol.is_none() {
-                    self.selected_proj_vol = Some(new_idx);
-                }
-                if let Some(wid) = target_win_id {
-                    if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
-                        w.add_volume(new_idx);
-                        w.inline_idx = mid_il;
-                        w.xline_idx = mid_xl;
-                        w.time_idx = mid_t;
-                    }
-                }
-                self.reprocess_all();
-            }
+            Ok(vol) => self.register_loaded_volume(vol, target_win_id),
             Err(e) => {
                 self.status_msg = format!("Error opening SEG-Y: {e}");
             }
         }
     }
 
-    fn open_segy_dialog(&mut self) {
-        if let Some(paths) = rfd::FileDialog::new()
-            .add_filter("SEG-Y Seismic", &["sgy", "segy", "SGY", "SEGY"])
-            .pick_files()
-        {
-            for p in paths {
-                self.load_segy_path(&p, None);
+    fn load_zarr_path(&mut self, dir: &std::path::Path, target_win_id: Option<usize>) {
+        match ZarrMdioSource::open_local(
+            dir,
+            self.cache_manager.clone(),
+            self.network_telemetry.clone(),
+            self.scheduler.runtime_handle(),
+        ) {
+            Ok(src) => {
+                let vol = SeismicVolume::from_source(Arc::new(src), Some(dir.to_path_buf()));
+                self.register_loaded_volume(vol, target_win_id);
+            }
+            Err(e) => {
+                self.status_msg = format!("Error opening Zarr/MDIO: {e}");
+            }
+        }
+    }
+
+    fn start_remote_folder_open(&mut self, cfg: CloudAuthConfig, replace_project: bool) {
+        let uri = cfg.uri.trim().to_string();
+        if uri.is_empty() {
+            self.remote_error = Some("Folder URI cannot be empty.".to_string());
+            return;
+        }
+        self.remote_error = None;
+        self.watched_remote_cfg = Some(cfg.clone());
+        let cache = self.cache_manager.clone();
+        let telemetry = self.network_telemetry.clone();
+        let rt_handle = self.scheduler.runtime_handle();
+        let uri_c = uri.clone();
+        let handle = self.scheduler.spawn_folder_open_job(
+            async move {
+                let discovered = discover_remote_folder(&cfg).await?;
+                let cfg_ref = &cfg;
+                let cache_ref = &cache;
+                let telemetry_ref = &telemetry;
+                let rt_ref = &rt_handle;
+
+                let results: Vec<(usize, Result<SeismicVolume, String>)> =
+                    stream::iter(discovered.into_iter().enumerate().map(|(idx, item)| async move {
+                        let mut item_cfg = cfg_ref.clone();
+                        item_cfg.uri = item.uri.clone();
+                        item_cfg.format = item.format;
+                        let res = match item.format {
+                            RemoteFormatHint::Segy => {
+                                match build_object_store(&item_cfg) {
+                                    Ok((store, path, label)) => {
+                                        match ObjectStoreByteStore::open(
+                                            store,
+                                            path,
+                                            item.uri.clone(),
+                                            label,
+                                            cache_ref.clone(),
+                                            telemetry_ref.clone(),
+                                            rt_ref.clone(),
+                                        )
+                                        .await
+                                        {
+                                            Ok(bs) => {
+                                                let byte_store = Arc::new(bs);
+                                                let cache_c = cache_ref.clone();
+                                                let name_c = item.name.clone();
+                                                match tokio::task::spawn_blocking(move || {
+                                                    SegyOutOfCoreSource::open(byte_store, name_c, cache_c)
+                                                })
+                                                .await
+                                                {
+                                                    Ok(Ok(src)) => Ok(SeismicVolume::from_source(Arc::new(src), None)),
+                                                    Ok(Err(e)) => Err(e),
+                                                    Err(e) => Err(format!("SEG-Y task failed: {e}")),
+                                                }
+                                            }
+                                            Err(e) => Err(e),
+                                        }
+                                    }
+                                    Err(e) => Err(e),
+                                }
+                            }
+                            RemoteFormatHint::ZarrMdio | RemoteFormatHint::Auto => {
+                                match ZarrMdioSource::open_remote(
+                                    &item_cfg,
+                                    cache_ref.clone(),
+                                    telemetry_ref.clone(),
+                                    rt_ref.clone(),
+                                )
+                                .await
+                                {
+                                    Ok(src) => Ok(SeismicVolume::from_source(Arc::new(src), None)),
+                                    Err(e) => Err(e),
+                                }
+                            }
+                        };
+                        (idx, res)
+                    }))
+                    .buffer_unordered(4)
+                    .collect()
+                    .await;
+
+                let mut ordered = results;
+                ordered.sort_by_key(|(idx, _)| *idx);
+                let mut loaded = Vec::new();
+                let mut last_err: Option<String> = None;
+                for (_, res) in ordered {
+                    match res {
+                        Ok(vol) => loaded.push(vol),
+                        Err(e) => last_err = Some(e),
+                    }
+                }
+                if loaded.is_empty() {
+                    return Err(last_err.unwrap_or_else(|| {
+                        format!("Could not open any recognized dataset in {uri_c}")
+                    }));
+                }
+                Ok(loaded)
+            },
+            Some(self.egui_ctx.clone()),
+        );
+        self.status_msg = format!("Scanning remote folder: {uri}");
+        self.open_jobs.push((uri, replace_project, handle));
+    }
+
+    fn on_volume_filter_changed(&mut self, vol_idx: usize) {
+        let Some((nx, ny, nz)) = self.volumes.get(vol_idx).map(|v| (v.nx, v.ny, v.nz)) else {
+            return;
+        };
+        self.data_gen = self.data_gen.wrapping_add(1);
+        for ws in &mut self.workspaces {
+            for w in &mut ws.windows {
+                if w.items.iter().any(|it| it.vol_idx == vol_idx) {
+                    w.inline_idx = w.inline_idx.min(nx.saturating_sub(1));
+                    w.xline_idx = w.xline_idx.min(ny.saturating_sub(1));
+                    w.time_idx = w.time_idx.min(nz.saturating_sub(1));
+                }
+                w.cached_slices.clear();
+                w.last_valid_slices.clear();
+                w.last_valid_3d_slices.clear();
+                w.state_2d.invalidate_texture();
             }
         }
     }
 
     fn switch_to_folder(&mut self, dir: PathBuf) {
+        self.watched_remote_cfg = None;
+        self.nd_filter_vol_idx = None;
         match AppConfig::load_checked() {
             Ok(disk_cfg) => {
                 if self.watched_folder.is_some() && self.config_warning.is_none() {
@@ -1225,74 +1477,33 @@ impl GViewerApp {
     fn refresh_watched_folder(&mut self) {
         let Some(dir) = self.watched_folder.clone() else { return };
         self.last_folder_scan = std::time::Instant::now();
-        let Ok(entries) = std::fs::read_dir(&dir) else { return };
-        let mut paths: Vec<PathBuf> = entries
-            .filter_map(|e| e.ok().map(|de| de.path()))
-            .filter(|p| {
-                p.is_file()
-                    && p.extension()
-                        .and_then(|s| s.to_str())
-                        .map(|ext| matches!(ext.to_ascii_lowercase().as_str(), "sgy" | "segy"))
-                        .unwrap_or(false)
-            })
-            .collect();
-        paths.sort();
-        for p in paths {
-            let loaded_pos = self.volumes.iter().position(|v| v.file_path.as_ref() == Some(&p));
-            let disk_mtime = std::fs::metadata(&p).and_then(|m| m.modified()).ok();
-            let modified = match (loaded_pos, disk_mtime) {
-                (None, _) => true,
-                (Some(_), Some(mt)) => self.file_mtimes.get(&p).copied() != Some(mt),
-                (Some(_), None) => false,
-            };
-            if modified {
-                self.load_segy_path(&p, None);
+        if is_zarr_or_mdio_dir(&dir) {
+            if !self.volumes.iter().any(|v| v.file_path.as_ref() == Some(&dir)) {
+                self.load_zarr_path(&dir, None);
             }
-        }
-    }
-
-    fn remove_volume(&mut self, idx: usize) {
-        if idx >= self.volumes.len() {
             return;
         }
-        let vid = self.volumes[idx].source.id();
-        if let Some(job) = self.index_jobs.remove(&vid) {
-            job.cancel.cancel();
-        }
-        if let Some(p) = self.volumes[idx].file_path.clone() {
-            self.file_mtimes.remove(&p);
-        }
-        self.volumes.remove(idx);
-        self.data_gen = self.data_gen.wrapping_add(1);
-        if let Some(sel) = self.selected_proj_vol {
-            if sel == idx {
-                self.selected_proj_vol = None;
-            } else if sel > idx {
-                self.selected_proj_vol = Some(sel - 1);
+        let Ok(entries) = std::fs::read_dir(&dir) else { return };
+        let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|de| de.path())).collect();
+        paths.sort();
+        for p in paths {
+            if is_segy_file_or_link(&p) {
+                let loaded_pos = self.volumes.iter().position(|v| v.file_path.as_ref() == Some(&p));
+                let disk_mtime = std::fs::metadata(&p).and_then(|m| m.modified()).ok();
+                let modified = match (loaded_pos, disk_mtime) {
+                    (None, _) => true,
+                    (Some(_), Some(mt)) => self.file_mtimes.get(&p).copied() != Some(mt),
+                    (Some(_), None) => false,
+                };
+                if modified {
+                    self.load_segy_path(&p, None);
+                }
+            } else if is_zarr_or_mdio_dir(&p)
+                && !self.volumes.iter().any(|v| v.file_path.as_ref() == Some(&p))
+            {
+                self.load_zarr_path(&p, None);
             }
         }
-        let max_i = self.volumes.len().saturating_sub(1);
-        self.diff_a = self.diff_a.min(max_i);
-        self.diff_b = self.diff_b.min(max_i);
-        for ws in &mut self.workspaces {
-            for w in &mut ws.windows {
-                w.items.retain(|it| it.series_name.is_some() || it.vol_idx != idx);
-                for it in &mut w.items {
-                    if it.vol_idx > idx {
-                        it.vol_idx -= 1;
-                    } else if it.vol_idx == idx {
-                        it.vol_idx = 0;
-                    }
-                }
-                if w.items.is_empty() {
-                    w.state_2d.selected_col = None;
-                }
-                w.cached_slices.clear();
-                w.last_valid_slices.clear();
-                w.state_2d.invalidate_texture();
-            }
-        }
-        self.resolve_series_4d();
     }
 
     fn create_diff_object(&mut self) {
@@ -1494,13 +1705,18 @@ impl GViewerApp {
             }
         });
 
-        let open_pressed = ctx.input(|i| i.modifiers.command && i.key_pressed(Key::O));
+        let open_folder_pressed = ctx.input(|i| i.modifiers.command && !i.modifiers.shift && i.key_pressed(Key::O));
+        let open_remote_pressed = ctx.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(Key::O));
         let export_png_pressed = ctx.input(|i| i.modifiers.command && i.key_pressed(Key::E));
         let prev_pressed = ctx.input(|i| !i.modifiers.command && (i.key_pressed(Key::OpenBracket) || i.key_pressed(Key::ArrowLeft)));
         let next_pressed = ctx.input(|i| !i.modifiers.command && (i.key_pressed(Key::CloseBracket) || i.key_pressed(Key::ArrowRight)));
 
-        if open_pressed {
-            self.open_segy_dialog();
+        if open_folder_pressed {
+            self.open_folder_dialog();
+        }
+        if open_remote_pressed {
+            self.active_remote_dialog = Some(RemoteDialogKind::S3);
+            self.remote_error = None;
         }
         if export_png_pressed {
             self.pending_export_png = true;
@@ -1930,6 +2146,7 @@ impl GViewerApp {
         link_slice_src: &mut Option<(SliceAxis, usize, usize, usize, usize, Cube3DState)>,
         link_4d_src: &mut Option<usize>,
         confirm_remove_win_obj: &mut Option<(usize, usize, String)>,
+        nd_filter_req: &mut Option<usize>,
         dropped_os_files: &[PathBuf],
         os_drop_target_win: &mut Option<usize>,
     ) {
@@ -2750,6 +2967,38 @@ impl GViewerApp {
                                                 }
                                             }
                                         });
+                                    if v.source.dataset_kind() == DatasetKind::Segy {
+                                        let has_filter = v
+                                            .source
+                                            .segy_filter()
+                                            .map(|f| !f.is_default())
+                                            .unwrap_or(false);
+                                        let fold = v
+                                            .source
+                                            .segy_multidim_info()
+                                            .map(|i| i.estimated_max_fold)
+                                            .unwrap_or(1);
+                                        let btn_lbl = if has_filter {
+                                            RichText::new("Header Filters (Active)")
+                                                .size(10.0)
+                                                .strong()
+                                                .color(Color32::from_rgb(185, 85, 0))
+                                        } else if fold > 1 {
+                                            RichText::new(format!("Header Filters (Fold {fold})"))
+                                                .size(10.0)
+                                                .strong()
+                                                .color(Color32::from_rgb(185, 85, 0))
+                                        } else {
+                                            RichText::new("Header Filters...").size(10.0)
+                                        };
+                                        if ui
+                                            .small_button(btn_lbl)
+                                            .on_hover_text("Filter traces by Offset, FFID, ShotPoint, or custom SEG-Y headers")
+                                            .clicked()
+                                        {
+                                            *nd_filter_req = Some(vi);
+                                        }
+                                    }
                                 });
                                 if obj_changed {
                                     win.state_2d.invalidate_texture();
@@ -3072,6 +3321,7 @@ impl GViewerApp {
                         let mut layer_keys = Vec::with_capacity(visible_items.len());
                         let mut comp_hasher = DefaultHasher::new();
                         let mut any_loading = false;
+                        let mut any_preview = false;
 
                         for it in &visible_items {
                             let v = &volumes[it.vol_idx];
@@ -3092,6 +3342,7 @@ impl GViewerApp {
                             it.agc_enabled.hash(&mut slice_hasher);
                             it.agc_win_ms.to_bits().hash(&mut slice_hasher);
                             let slice_key = slice_hasher.finish();
+                            let preview_slice_key = slice_key ^ 0x5052_4556_4945_5738;
 
                             let has_exact = matches!(win.cached_slices.get(&it.vol_idx), Some((k, _)) if *k == slice_key);
                             if !has_exact {
@@ -3106,33 +3357,59 @@ impl GViewerApp {
                                     1,
                                 );
                                 if let Some(raw_arc) = cache_manager.get_slice(&raw_key) {
-                                    let mut slice = (*raw_arc).clone();
-                                    if bp_enabled && slice.rows >= 4 && !slice.is_time_slice {
-                                        let dt = slice.row_step_ms.max(0.05);
-                                        for tr in slice.data.chunks_exact_mut(slice.rows) {
-                                            apply_bandpass(tr, dt, bp_freqs[0], bp_freqs[1], bp_freqs[2], bp_freqs[3]);
-                                        }
-                                    }
-                                    if it.agc_enabled && slice.rows > 2 {
-                                        let hw = ((it.agc_win_ms / 2.0) / slice.row_step_ms.max(0.1))
-                                            .round()
-                                            .max(2.0) as usize;
-                                        for tr in slice.data.chunks_exact_mut(slice.rows) {
-                                            apply_rms_agc(tr, hw);
-                                        }
-                                    }
+                                    let slice = process_slice_for_display(
+                                        &raw_arc,
+                                        bp_enabled,
+                                        bp_freqs,
+                                        it.agc_enabled,
+                                        it.agc_win_ms,
+                                    );
                                     win.last_valid_slices.insert(it.vol_idx, slice.clone());
                                     win.cached_slices.insert(it.vol_idx, (slice_key, slice));
                                 } else {
                                     any_loading = true;
+                                    let want_preview = v.source.supports_progressive_preview_for_axis(win.slice_axis);
+                                    let preview_stride = if v.source.dataset_kind() == DatasetKind::Segy { 8 } else { 4 };
+                                    if want_preview {
+                                        let has_prev_cached = matches!(
+                                            win.cached_slices.get(&it.vol_idx),
+                                            Some((k, _)) if *k == preview_slice_key
+                                        );
+                                        if has_prev_cached {
+                                            any_preview = true;
+                                        } else {
+                                            let preview_key = SliceRequestKey::new(
+                                                v.source.id(),
+                                                v.source.geometry_gen(),
+                                                win.slice_axis,
+                                                slice_idx,
+                                                win.state_3d.cut_az_deg,
+                                                win.state_3d.cut_dip_deg,
+                                                win.state_3d.cut_offset,
+                                                preview_stride,
+                                            );
+                                            if let Some(prev_arc) = cache_manager.get_slice(&preview_key) {
+                                                let prev_slice = process_slice_for_display(
+                                                    &prev_arc,
+                                                    bp_enabled,
+                                                    bp_freqs,
+                                                    it.agc_enabled,
+                                                    it.agc_win_ms,
+                                                );
+                                                win.cached_slices.insert(it.vol_idx, (preview_slice_key, prev_slice));
+                                                any_preview = true;
+                                            }
+                                        }
+                                    }
                                     let slot = SliceSlotId {
                                         win_id: win.id,
                                         vol_id: v.source.id(),
                                         plane_tag: 0,
                                     };
-                                    scheduler.request_slice(
+                                    scheduler.request_slice_progressive(
                                         slot,
                                         raw_key,
+                                        if want_preview { Some(preview_stride) } else { None },
                                         v.source.clone(),
                                         cache_manager.clone(),
                                         Some(ui.ctx().clone()),
@@ -3222,13 +3499,18 @@ impl GViewerApp {
                                 let p = ui.painter_at(canvas_r);
                                 let badge_r = Rect::from_min_size(
                                     Pos2::new(canvas_r.left() + 8.0, canvas_r.top() + 8.0),
-                                    Vec2::new(82.0, 20.0),
+                                    Vec2::new(88.0, 20.0),
                                 );
-                                p.rect_filled(badge_r, 4.0, Color32::from_rgba_unmultiplied(0, 76, 151, 220));
+                                let badge_col = if any_preview {
+                                    Color32::from_rgba_unmultiplied(180, 108, 12, 225)
+                                } else {
+                                    Color32::from_rgba_unmultiplied(0, 76, 151, 220)
+                                };
+                                p.rect_filled(badge_r, 4.0, badge_col);
                                 p.text(
                                     badge_r.center(),
                                     egui::Align2::CENTER_CENTER,
-                                    "Loading...",
+                                    if any_preview { "Refining..." } else { "Loading..." },
                                     FontId::proportional(10.5),
                                     Color32::WHITE,
                                 );
@@ -3243,13 +3525,21 @@ impl GViewerApp {
                         }
                 } else {
                         let mut cube_loading = false;
-                        let mut fetch_plane = |enabled: bool, axis: SliceAxis, idx: usize, plane_tag: u8| -> Option<Arc<Slice2D>> {
+                        let vol_id = vol.source.id();
+                        let geom_gen = vol.source.geometry_gen();
+                        win.last_valid_3d_slices
+                            .retain(|&(vid, gg, _), _| vid == vol_id && gg == geom_gen);
+                        let mut fetch_plane = |enabled: bool,
+                                               axis: SliceAxis,
+                                               idx: usize,
+                                               plane_tag: u8|
+                         -> Option<(usize, f32, f32, f32, Arc<Slice2D>)> {
                             if !enabled {
                                 return None;
                             }
                             let key = SliceRequestKey::new(
-                                vol.source.id(),
-                                vol.source.geometry_gen(),
+                                vol_id,
+                                geom_gen,
                                 axis,
                                 idx,
                                 win.state_3d.cut_az_deg,
@@ -3258,22 +3548,57 @@ impl GViewerApp {
                                 1,
                             );
                             if let Some(s) = cache_manager.get_slice(&key) {
-                                Some(s)
+                                let entry = (
+                                    idx,
+                                    win.state_3d.cut_az_deg,
+                                    win.state_3d.cut_dip_deg,
+                                    win.state_3d.cut_offset,
+                                    s,
+                                );
+                                win.last_valid_3d_slices
+                                    .insert((vol_id, geom_gen, plane_tag), entry.clone());
+                                Some(entry)
                             } else {
                                 cube_loading = true;
+                                let want_prev = vol.source.supports_progressive_preview_for_axis(axis);
+                                let prev_stride = if vol.source.dataset_kind() == DatasetKind::Segy { 8 } else { 4 };
                                 let slot = SliceSlotId {
                                     win_id: win.id,
-                                    vol_id: vol.source.id(),
+                                    vol_id,
                                     plane_tag,
                                 };
-                                scheduler.request_slice(
+                                scheduler.request_slice_progressive(
                                     slot,
                                     key,
+                                    if want_prev { Some(prev_stride) } else { None },
                                     vol.source.clone(),
                                     cache_manager.clone(),
                                     Some(ui.ctx().clone()),
                                 );
-                                None
+                                if want_prev {
+                                    let prev_key = SliceRequestKey::new(
+                                        vol_id,
+                                        geom_gen,
+                                        axis,
+                                        idx,
+                                        win.state_3d.cut_az_deg,
+                                        win.state_3d.cut_dip_deg,
+                                        win.state_3d.cut_offset,
+                                        prev_stride,
+                                    );
+                                    if let Some(prev_s) = cache_manager.get_slice(&prev_key) {
+                                        return Some((
+                                            idx,
+                                            win.state_3d.cut_az_deg,
+                                            win.state_3d.cut_dip_deg,
+                                            win.state_3d.cut_offset,
+                                            prev_s,
+                                        ));
+                                    }
+                                }
+                                win.last_valid_3d_slices
+                                    .get(&(vol_id, geom_gen, plane_tag))
+                                    .cloned()
                             }
                         };
 
@@ -3285,10 +3610,12 @@ impl GViewerApp {
                             ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
                         }
                         let cube_slices = Cube3DSlices {
-                            inline: sl_il.as_deref(),
-                            xline: sl_xl.as_deref(),
-                            time: sl_tm.as_deref(),
-                            cut: sl_cut.as_deref(),
+                            inline: sl_il.as_ref().map(|(i, _, _, _, s)| (s.as_ref(), *i)),
+                            xline: sl_xl.as_ref().map(|(i, _, _, _, s)| (s.as_ref(), *i)),
+                            time: sl_tm.as_ref().map(|(i, _, _, _, s)| (s.as_ref(), *i)),
+                            cut: sl_cut
+                                .as_ref()
+                                .map(|(_, az, dip, off, s)| (s.as_ref(), *az, *dip, *off)),
                             loading: cube_loading,
                         };
                         let changed = render_cube_3d(
@@ -3326,6 +3653,7 @@ impl GViewerApp {
         } else {
             win.cached_slices.clear();
             win.last_valid_slices.clear();
+            win.last_valid_3d_slices.clear();
             let p = ui.painter_at(canvas_r);
             p.rect_filled(canvas_r, 0.0, pal.canvas_bg);
             p.text(
@@ -3364,6 +3692,7 @@ impl eframe::App for GViewerApp {
                         for w in &mut ws.windows {
                             w.cached_slices.clear();
                             w.last_valid_slices.clear();
+                            w.last_valid_3d_slices.clear();
                             w.state_2d.invalidate_texture();
                         }
                     }
@@ -3377,6 +3706,44 @@ impl eframe::App for GViewerApp {
         }
         if !self.index_jobs.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
+
+        // Poll async remote folder open jobs
+        let mut completed_opens: Vec<(usize, bool, Result<Vec<SeismicVolume>, String>)> = Vec::new();
+        for (i, (_, replace_proj, job)) in self.open_jobs.iter().enumerate() {
+            let taken = job.result.lock().unwrap().take();
+            if let Some(res) = taken {
+                completed_opens.push((i, *replace_proj, res));
+            }
+        }
+        if !completed_opens.is_empty() {
+            for (i, replace_proj, res) in completed_opens.into_iter().rev() {
+                let (uri, _, _) = self.open_jobs.remove(i);
+                match res {
+                    Ok(vols) => {
+                        let count = vols.len();
+                        self.remote_error = None;
+                        self.active_remote_dialog = None;
+                        if replace_proj {
+                            self.watched_folder = None;
+                            self.reset_project_and_workspaces();
+                            self.nd_filter_vol_idx = None;
+                        }
+                        for v in vols {
+                            self.register_loaded_volume(v, None);
+                        }
+                        self.status_msg = format!("Loaded {count} dataset(s) from {uri}");
+                    }
+                    Err(e) => {
+                        self.status_msg = format!("Remote open failed ({uri}): {e}");
+                        self.remote_error = Some(e);
+                    }
+                }
+            }
+            ctx.request_repaint();
+        }
+        if !self.open_jobs.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
 
         // Handle --screenshot or interactive Export PNG
@@ -3455,10 +3822,17 @@ impl eframe::App for GViewerApp {
                 self.mac_menu.initialized = true;
             }
             while let Ok(ev) = muda::MenuEvent::receiver().try_recv() {
-                if ev.id == self.mac_menu.open_id {
-                    self.open_segy_dialog();
-                } else if ev.id == self.mac_menu.open_folder_id {
+                if ev.id == self.mac_menu.open_folder_id {
                     self.open_folder_dialog();
+                } else if ev.id == self.mac_menu.open_s3_id {
+                    self.active_remote_dialog = Some(RemoteDialogKind::S3);
+                    self.remote_error = None;
+                } else if ev.id == self.mac_menu.open_gcs_id {
+                    self.active_remote_dialog = Some(RemoteDialogKind::Gcs);
+                    self.remote_error = None;
+                } else if ev.id == self.mac_menu.open_http_id {
+                    self.active_remote_dialog = Some(RemoteDialogKind::Http);
+                    self.remote_error = None;
                 } else if ev.id == self.mac_menu.anim_4d_id {
                     self.anim_builder_editing = None;
                     self.anim_builder_name = format!("Anim_{}", self.series_4d.len() + 1);
@@ -3611,6 +3985,53 @@ impl eframe::App for GViewerApp {
             }
         }
 
+        #[cfg(not(target_os = "macos"))]
+        egui::TopBottomPanel::top("top_menu_bar")
+            .exact_height(24.0)
+            .show(ctx, |ui| {
+                egui::menu::bar(ui, |ui| {
+                    ui.menu_button("File", |ui| {
+                        if ui.button("Open Local Folder... (Ctrl+O)").clicked() {
+                            self.open_folder_dialog();
+                            ui.close_menu();
+                        }
+                        if ui.button("Open S3 Folder... (Ctrl+Shift+O)").clicked() {
+                            self.active_remote_dialog = Some(RemoteDialogKind::S3);
+                            self.remote_error = None;
+                            ui.close_menu();
+                        }
+                        if ui.button("Open GCS Folder...").clicked() {
+                            self.active_remote_dialog = Some(RemoteDialogKind::Gcs);
+                            self.remote_error = None;
+                            ui.close_menu();
+                        }
+                        if ui.button("Open HTTP(S) Folder...").clicked() {
+                            self.active_remote_dialog = Some(RemoteDialogKind::Http);
+                            self.remote_error = None;
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui.button("Save Active SEG-Y... (Ctrl+S)").clicked() {
+                            if let Some(vol) = self.active_vol_ref().cloned() {
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .add_filter("SEG-Y", &["sgy", "segy"])
+                                    .set_file_name(format!("{}.sgy", vol.name.trim_end_matches(".sgy")))
+                                    .save_file()
+                                {
+                                    let _ = vol.save_to_file(&path);
+                                }
+                            }
+                            ui.close_menu();
+                        }
+                        if ui.button("Export PNG... (Ctrl+E)").clicked() {
+                            self.pending_export_png = true;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
+                            ui.close_menu();
+                        }
+                    });
+                });
+            });
+
         // Left Icon Rail: 10 colored-dot Workspaces (1..10), Headers table icon, Gear toggle
         egui::SidePanel::left("icon_rail")
             .exact_width(56.0)
@@ -3681,10 +4102,26 @@ impl eframe::App for GViewerApp {
                     let hdr_fg = if hdr_active { pal.active_fg } else { pal.text_primary };
                     ui.painter().rect_filled(hdr_r, 4.0, hdr_fill);
                     paint_table_icon(ui.painter(), Rect::from_center_size(hdr_r.center(), Vec2::splat(20.0)), hdr_fg);
-                    if hdr_resp
-                        .on_hover_text("EBCDIC, Binary & Trace Headers (Cmd+4)")
-                        .clicked()
+                    let hdr_hover = match self
+                        .selected_proj_vol
+                        .and_then(|vi| self.volumes.get(vi))
+                        .or_else(|| self.volumes.first())
+                        .map(|v| v.source.dataset_kind())
                     {
+                        Some(DatasetKind::Segy) | None => {
+                            "SEG-Y EBCDIC, Binary & Trace Headers (Cmd+4)"
+                        }
+                        Some(DatasetKind::Mdio) => {
+                            "MDIO Structure, Attributes, Codecs & Coordinates (Cmd+4)"
+                        }
+                        Some(DatasetKind::Zarr) => {
+                            "Zarr Schema, Structure, Codecs & Coordinates (Cmd+4)"
+                        }
+                        Some(DatasetKind::Derived) => {
+                            "Derived Volume Structure & Trace Values (Cmd+4)"
+                        }
+                    };
+                    if hdr_resp.on_hover_text(hdr_hover).clicked() {
                         self.mode = WorkspaceMode::Headers;
                     }
 
@@ -3738,17 +4175,22 @@ impl eframe::App for GViewerApp {
                         ui.painter().rect_filled(badge_rect, 2.5, Color32::from_rgb(242, 169, 44));
                         ui.label(RichText::new("Project Objects").strong().size(12.0).color(pal.text_primary));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if self.watched_folder.is_some() {
+                            if self.watched_folder.is_some() || self.watched_remote_cfg.is_some() {
                                 let (ref_r, ref_resp) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::click());
                                 if ref_resp.hovered() {
                                     ui.painter().rect_filled(ref_r, 3.0, pal.btn_bg);
                                 }
                                 paint_refresh_icon(ui.painter(), ref_r, pal.text_primary);
                                 if ref_resp
-                                    .on_hover_text("Scan opened folder for new SEG-Y files")
+                                    .on_hover_text("Re-scan opened local or remote folder for new datasets")
                                     .clicked()
                                 {
-                                    self.refresh_watched_folder();
+                                    if self.watched_folder.is_some() {
+                                        self.refresh_watched_folder();
+                                    }
+                                    if let Some(rcfg) = self.watched_remote_cfg.clone() {
+                                        self.start_remote_folder_open(rcfg, false);
+                                    }
                                 }
                             }
                         });
@@ -3757,19 +4199,39 @@ impl eframe::App for GViewerApp {
 
                     egui::ScrollArea::both().id_salt("proj_objs_scroll").show(ui, |ui| {
                     if self.volumes.is_empty() {
-                        ui.label(RichText::new("No SEG-Y loaded.\nDrop files or use File -> Open.").size(11.0).color(pal.text_muted));
+                        ui.label(
+                            RichText::new("No folder opened.\nUse File -> Open Local / S3 / GCS / HTTP Folder...,\nor drop a folder onto the window.")
+                                .size(11.0)
+                                .color(pal.text_muted),
+                        );
                     } else {
+                        let draw_section_divider = |ui: &mut egui::Ui, label: &str| {
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                let line_y = ui.available_rect_before_wrap().center().y;
+                                let p0 = ui.cursor().min;
+                                ui.painter().line_segment(
+                                    [Pos2::new(p0.x, line_y), Pos2::new(p0.x + 12.0, line_y)],
+                                    Stroke::new(1.0_f32, pal.border),
+                                );
+                                ui.add_space(16.0);
+                                ui.label(RichText::new(label).size(10.0).strong().color(pal.text_muted));
+                                let rem = ui.available_rect_before_wrap();
+                                if rem.width() > 6.0 {
+                                    ui.painter().line_segment(
+                                        [Pos2::new(rem.left(), rem.center().y), Pos2::new(rem.right(), rem.center().y)],
+                                        Stroke::new(1.0_f32, pal.border),
+                                    );
+                                }
+                            });
+                            ui.add_space(2.0);
+                        };
+
                         if !self.series_4d.is_empty() {
-                            ui.label(
-                                RichText::new("4D Animations (Drag or +)")
-                                    .size(10.5)
-                                    .strong()
-                                    .color(Color32::from_rgb(130, 60, 200)),
-                            );
+                            draw_section_divider(ui, &format!("4D Animations ({})", self.series_4d.len()));
                             let series_snapshot = self.series_4d.clone();
                             let mut add_series_to_active: Option<Series4D> = None;
                             let mut edit_series_req: Option<Series4D> = None;
-                            let mut delete_series_req: Option<String> = None;
                             for s in &series_snapshot {
                                 let q = self.search_query.to_lowercase();
                                 if !q.is_empty() && !s.name.to_lowercase().contains(&q) {
@@ -3782,14 +4244,6 @@ impl eframe::App for GViewerApp {
                                 row_frame.show(ui, |ui| {
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 4.0;
-                                        let (del_r, del_resp) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::click());
-                                        let del_bg = if del_resp.hovered() { Color32::from_rgb(248, 224, 224) } else { pal.btn_bg };
-                                        ui.painter().rect_filled(del_r, 3.0, del_bg);
-                                        paint_close_icon(ui.painter(), del_r, pal.text_primary);
-                                        if del_resp.on_hover_text("Delete 4D animation (keeps open SEG-Y files)").clicked() {
-                                            delete_series_req = Some(s.name.clone());
-                                        }
-
                                         let (add_r, add_resp) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::click());
                                         let add_bg = if add_resp.hovered() { pal.active_bg } else { pal.btn_bg };
                                         ui.painter().rect_filled(add_r, 3.0, add_bg);
@@ -3861,19 +4315,6 @@ impl eframe::App for GViewerApp {
                                     });
                                 });
                             }
-                            if let Some(del_name) = delete_series_req {
-                                self.series_4d.retain(|s| s.name != del_name);
-                                for ws in &mut self.workspaces {
-                                    for w in &mut ws.windows {
-                                        w.items.retain(|it| it.series_name.as_deref() != Some(del_name.as_str()));
-                                        w.state_2d.invalidate_texture();
-                                    }
-                                }
-                                if self.anim_builder_editing.as_deref() == Some(del_name.as_str()) {
-                                    self.anim_builder_editing = None;
-                                }
-                                self.save_current_folder_config();
-                            }
                             if let Some(es) = edit_series_req {
                                 self.anim_builder_name = es.name.clone();
                                 self.anim_builder_frames = es.frame_names.clone();
@@ -3896,60 +4337,86 @@ impl eframe::App for GViewerApp {
                                     }
                                 }
                             }
-                            ui.add_space(4.0);
-                            ui.separator();
                         }
 
-                        let mut remove_idx: Option<usize> = None;
-                        for idx in 0..self.volumes.len() {
-                            let (name_match, accent, is_3d, name_str) = {
-                                let vol = &self.volumes[idx];
-                                let nm = self.search_query.is_empty()
-                                    || vol.name.to_lowercase().contains(&self.search_query.to_lowercase());
-                                (nm, vol.accent_color, vol.is_3d, vol.name.clone())
-                            };
-                            if !name_match {
+                        let q_lower = self.search_query.to_lowercase();
+                        for kind in DatasetKind::ALL {
+                            let group_indices: Vec<usize> = (0..self.volumes.len())
+                                .filter(|&idx| {
+                                    let vol = &self.volumes[idx];
+                                    vol.source.dataset_kind() == kind
+                                        && (q_lower.is_empty()
+                                            || vol.name.to_lowercase().contains(&q_lower))
+                                })
+                                .collect();
+                            if group_indices.is_empty() {
                                 continue;
                             }
-                            let is_selected = self.selected_proj_vol == Some(idx);
-                            let row_frame = if is_selected {
-                                egui::Frame::none().fill(pal.active_bg).rounding(3.0).inner_margin(egui::Margin::symmetric(4.0, 2.0))
-                            } else {
-                                egui::Frame::none().inner_margin(egui::Margin::symmetric(4.0, 2.0))
-                            };
-                            row_frame.show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    if ui.small_button("×").on_hover_text("Remove from project").clicked() {
-                                        remove_idx = Some(idx);
-                                    }
-                                    let col = Color32::from_rgb(accent[0], accent[1], accent[2]);
-                                    let tag = if is_3d { "3D" } else { "2D" };
-                                    ui.label(RichText::new(tag).strong().size(10.0).color(col));
+                            draw_section_divider(ui, &format!("{} ({})", kind.label(), group_indices.len()));
+                            for idx in group_indices {
+                                let (accent, is_3d, name_str, is_link, link_target) = {
+                                    let vol = &self.volumes[idx];
+                                    let is_lnk = vol
+                                        .file_path
+                                        .as_deref()
+                                        .map(is_symlink_path)
+                                        .unwrap_or(false);
+                                    let target = if is_lnk {
+                                        vol.file_path
+                                            .as_deref()
+                                            .and_then(|p| std::fs::canonicalize(p).ok())
+                                            .map(|c| c.display().to_string())
+                                    } else {
+                                        None
+                                    };
+                                    (vol.accent_color, vol.is_3d, vol.name.clone(), is_lnk, target)
+                                };
+                                let is_selected = self.selected_proj_vol == Some(idx);
+                                let row_frame = if is_selected {
+                                    egui::Frame::none().fill(pal.active_bg).rounding(3.0).inner_margin(egui::Margin::symmetric(4.0, 2.0))
+                                } else {
+                                    egui::Frame::none().inner_margin(egui::Margin::symmetric(4.0, 2.0))
+                                };
+                                row_frame.show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let col = Color32::from_rgb(accent[0], accent[1], accent[2]);
+                                        let tag = if is_3d { "3D" } else { "2D" };
+                                        ui.label(RichText::new(tag).strong().size(10.0).color(col));
 
-                                    let drag_resp = ui.add(
-                                        egui::Label::new(
-                                            RichText::new(&name_str)
-                                                .size(11.5)
-                                                .color(if is_selected { pal.active_fg } else { pal.text_primary }),
-                                        )
-                                        .sense(egui::Sense::click_and_drag()),
-                                    );
-                                    if drag_resp.clicked() {
-                                        self.selected_proj_vol = Some(idx);
-                                        self.headers_selected_trace = None;
-                                    }
-                                    if drag_resp.drag_started() || drag_resp.dragged() {
-                                        ctx.memory_mut(|m| m.data.insert_temp(egui::Id::new("drag_vol_idx"), idx));
-                                    }
-                                    if drag_resp.hovered() {
-                                        ctx.set_cursor_icon(egui::CursorIcon::Grab);
-                                    }
-                                    drag_resp.on_hover_text("Click to select for Headers, or drag onto any window");
+                                        let drag_resp = ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&name_str)
+                                                    .size(11.5)
+                                                    .color(if is_selected { pal.active_fg } else { pal.text_primary }),
+                                            )
+                                            .sense(egui::Sense::click_and_drag()),
+                                        );
+                                        if drag_resp.clicked() {
+                                            self.selected_proj_vol = Some(idx);
+                                            self.headers_selected_trace = None;
+                                        }
+                                        if drag_resp.drag_started() || drag_resp.dragged() {
+                                            ctx.memory_mut(|m| m.data.insert_temp(egui::Id::new("drag_vol_idx"), idx));
+                                        }
+                                        if drag_resp.hovered() {
+                                            ctx.set_cursor_icon(egui::CursorIcon::Grab);
+                                        }
+                                        drag_resp.on_hover_text("Click to inspect Headers/Structure, or drag onto any window");
+
+                                        if is_link {
+                                            let sym_lbl = ui.label(
+                                                RichText::new("↗")
+                                                    .size(10.5)
+                                                    .strong()
+                                                    .color(Color32::from_rgb(45, 115, 190)),
+                                            );
+                                            if let Some(ref tgt) = link_target {
+                                                sym_lbl.on_hover_text(format!("Symlink -> {tgt}"));
+                                            }
+                                        }
+                                    });
                                 });
-                            });
-                        }
-                        if let Some(ri) = remove_idx {
-                            self.remove_volume(ri);
+                            }
                         }
                     }
                     });
@@ -4129,6 +4596,32 @@ impl eframe::App for GViewerApp {
                     });
 
                     ui.separator();
+                    ui.heading("Network & Remote I/O");
+                    let net = self.network_telemetry.snapshot();
+                    let net_mb = net.bytes_downloaded as f32 / (1024.0 * 1024.0);
+                    let rate_mb = net.bytes_per_sec as f32 / (1024.0 * 1024.0);
+                    ui.horizontal(|ui| {
+                        ui.label(format!(
+                            "Downloaded: {net_mb:.2} MB  |  Rate: {rate_mb:.2} MB/s  |  Requests: {} (active: {})",
+                            net.requests_total, net.requests_active
+                        ));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Reset Net Stats").clicked() {
+                                self.network_telemetry.reset();
+                            }
+                            if (active_io > 0 || !self.open_jobs.is_empty())
+                                && ui.small_button("Cancel In-Flight").clicked()
+                            {
+                                self.scheduler.cancel_all();
+                                for (_, _, j) in &self.open_jobs {
+                                    j.cancel.cancel();
+                                }
+                                self.open_jobs.clear();
+                            }
+                        });
+                    });
+
+                    ui.separator();
                     ui.heading("Loaded Volumes & Geometry Index");
                     egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
                         egui::Grid::new("cache_vols_grid").striped(true).num_columns(4).show(ui, |ui| {
@@ -4178,6 +4671,269 @@ impl eframe::App for GViewerApp {
                     });
                 });
             self.show_cache_window = open;
+        }
+
+        // Floating File -> Open S3 / GCS / HTTP(S) Folder dialog
+        if let Some(kind) = self.active_remote_dialog {
+            let mut open = true;
+            let mut close_clicked = false;
+            let mut trigger_open = false;
+            let (title, default_size) = match kind {
+                RemoteDialogKind::S3 => ("Open S3 Folder", [540.0, 320.0]),
+                RemoteDialogKind::Gcs => ("Open Google Cloud Storage (GCS) Folder", [540.0, 260.0]),
+                RemoteDialogKind::Http => ("Open HTTP(S) Folder", [540.0, 200.0]),
+            };
+
+            let cfg = match kind {
+                RemoteDialogKind::S3 => &mut self.remote_s3_cfg,
+                RemoteDialogKind::Gcs => &mut self.remote_gcs_cfg,
+                RemoteDialogKind::Http => &mut self.remote_http_cfg,
+            };
+
+            egui::Window::new(title)
+                .id(egui::Id::new("remote_folder_dialog"))
+                .open(&mut open)
+                .default_size(default_size)
+                .resizable(true)
+                .show(ctx, |ui| {
+                    egui::Grid::new("remote_open_grid")
+                        .num_columns(2)
+                        .spacing([8.0, 6.0])
+                        .show(ui, |ui| {
+                            match kind {
+                                RemoteDialogKind::S3 => {
+                                    ui.label("Folder URI:");
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut cfg.uri)
+                                            .desired_width(400.0)
+                                            .hint_text("s3://bucket/folder/"),
+                                    );
+                                    ui.end_row();
+
+                                    ui.label("Endpoint URL:");
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut cfg.endpoint)
+                                            .desired_width(400.0)
+                                            .hint_text("Optional (e.g. https://storage.yandexcloud.net or http://127.0.0.1:9000)"),
+                                    );
+                                    ui.end_row();
+
+                                    ui.label("Region:");
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut cfg.region)
+                                            .desired_width(240.0)
+                                            .hint_text("e.g. us-east-1 / us-west-2 / ru-central1"),
+                                    );
+                                    ui.end_row();
+
+                                    ui.label("Access Key ID:");
+                                    if ui
+                                        .add(egui::TextEdit::singleline(&mut cfg.access_key_id).desired_width(300.0))
+                                        .changed()
+                                        && !cfg.access_key_id.trim().is_empty()
+                                    {
+                                        cfg.skip_signature = false;
+                                    }
+                                    ui.end_row();
+
+                                    ui.label("Secret Key:");
+                                    if ui
+                                        .add(
+                                            egui::TextEdit::singleline(&mut cfg.secret_access_key)
+                                                .password(true)
+                                                .desired_width(300.0),
+                                        )
+                                        .changed()
+                                        && !cfg.secret_access_key.trim().is_empty()
+                                    {
+                                        cfg.skip_signature = false;
+                                    }
+                                    ui.end_row();
+                                }
+                                RemoteDialogKind::Gcs => {
+                                    ui.label("Folder URI:");
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut cfg.uri)
+                                            .desired_width(400.0)
+                                            .hint_text("gs://bucket/folder/"),
+                                    );
+                                    ui.end_row();
+
+                                    ui.label("Endpoint URL:");
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut cfg.endpoint)
+                                            .desired_width(400.0)
+                                            .hint_text("Optional emulator/custom host (e.g. http://127.0.0.1:4443)"),
+                                    );
+                                    ui.end_row();
+
+                                    ui.label("Service Account JSON:");
+                                    ui.horizontal(|ui| {
+                                        if ui
+                                            .add(
+                                                egui::TextEdit::singleline(&mut cfg.service_account_path)
+                                                    .desired_width(320.0)
+                                                    .hint_text("Optional Service Account JSON path (uses ADC if empty)"),
+                                            )
+                                            .changed()
+                                            && !cfg.service_account_path.trim().is_empty()
+                                        {
+                                            cfg.skip_signature = false;
+                                        }
+                                        if ui.small_button("Browse...").clicked() {
+                                            if let Some(p) = rfd::FileDialog::new()
+                                                .add_filter("JSON Key", &["json"])
+                                                .pick_file()
+                                            {
+                                                cfg.service_account_path = p.to_string_lossy().to_string();
+                                                if !cfg.service_account_path.trim().is_empty() {
+                                                    cfg.skip_signature = false;
+                                                }
+                                            }
+                                        }
+                                    });
+                                    ui.end_row();
+                                }
+                                RemoteDialogKind::Http => {
+                                    ui.label("Folder URL:");
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut cfg.uri)
+                                            .desired_width(400.0)
+                                            .hint_text("https://host/path/dataset.mdio/"),
+                                    );
+                                    ui.end_row();
+                                }
+                            }
+                        });
+
+                    if kind == RemoteDialogKind::Http {
+                        ui.label(
+                            RichText::new("Direct HTTP(S) access to a public Zarr/MDIO URL or static/WebDAV folder (no S3/GCS SDK).")
+                                .size(11.0)
+                                .color(pal.text_muted),
+                        );
+                    }
+
+                    ui.horizontal_wrapped(|ui| {
+                        if kind != RemoteDialogKind::Http
+                            && ui
+                                .checkbox(&mut cfg.skip_signature, "Anonymous (skip signing)")
+                                .changed()
+                            && cfg.skip_signature
+                        {
+                            cfg.access_key_id.clear();
+                            cfg.secret_access_key.clear();
+                            cfg.service_account_path.clear();
+                        }
+                        ui.checkbox(&mut cfg.allow_http, "Allow HTTP");
+                        if kind == RemoteDialogKind::S3 {
+                            ui.checkbox(&mut cfg.virtual_hosted_style, "Virtual-hosted S3");
+                        }
+                    });
+
+                    if let Some(ref err) = self.remote_error {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(err).color(Color32::from_rgb(190, 40, 40)).size(11.0));
+                    }
+
+                    if !self.open_jobs.is_empty() {
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(format!("Scanning & opening ({} job(s))...", self.open_jobs.len()));
+                        });
+                    }
+
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if ui.button("Open Folder").clicked() {
+                            trigger_open = true;
+                        }
+                        if ui.button("Clear").clicked() {
+                            *cfg = CloudAuthConfig::default();
+                            self.remote_error = None;
+                        }
+                        if !self.open_jobs.is_empty() && ui.button("Cancel Jobs").clicked() {
+                            for (_, _, j) in &self.open_jobs {
+                                j.cancel.cancel();
+                            }
+                            self.open_jobs.clear();
+                            self.status_msg = "Cancelled remote folder scan.".to_string();
+                        }
+                        if ui.button("Close").clicked() {
+                            close_clicked = true;
+                        }
+                    });
+                });
+
+            if close_clicked || !open {
+                self.active_remote_dialog = None;
+            }
+            if trigger_open {
+                let mut submit_cfg = match kind {
+                    RemoteDialogKind::S3 => self.remote_s3_cfg.clone(),
+                    RemoteDialogKind::Gcs => self.remote_gcs_cfg.clone(),
+                    RemoteDialogKind::Http => self.remote_http_cfg.clone(),
+                };
+                let raw_uri = submit_cfg.uri.trim().to_string();
+                if raw_uri.is_empty() {
+                    self.remote_error = Some("Folder URI cannot be empty.".to_string());
+                } else {
+                    if !raw_uri.contains("://") {
+                        submit_cfg.uri = match kind {
+                            RemoteDialogKind::S3 => format!("s3://{raw_uri}"),
+                            RemoteDialogKind::Gcs => format!("gs://{raw_uri}"),
+                            RemoteDialogKind::Http => format!("https://{raw_uri}"),
+                        };
+                    }
+                    let lower = submit_cfg.uri.to_ascii_lowercase();
+                    let scheme_ok = match kind {
+                        RemoteDialogKind::S3 => lower.starts_with("s3://") || lower.starts_with("s3a://"),
+                        RemoteDialogKind::Gcs => lower.starts_with("gs://") || lower.starts_with("gcs://"),
+                        RemoteDialogKind::Http => lower.starts_with("http://") || lower.starts_with("https://"),
+                    };
+                    if !scheme_ok {
+                        let expected = match kind {
+                            RemoteDialogKind::S3 => "s3://",
+                            RemoteDialogKind::Gcs => "gs://",
+                            RemoteDialogKind::Http => "http:// or https://",
+                        };
+                        self.remote_error = Some(format!(
+                            "Invalid URI scheme for this dialog (expected {expected})."
+                        ));
+                    } else {
+                        self.start_remote_folder_open(submit_cfg, true);
+                    }
+                }
+            }
+        }
+
+        // Floating SEG-Y Header Filters window
+        if let Some(vi) = self.nd_filter_vol_idx {
+            if vi < self.volumes.len() {
+                let mut open = true;
+                let title = format!("Header Filters — {}", self.volumes[vi].name);
+                let mut changed = false;
+                egui::Window::new(title)
+                    .open(&mut open)
+                    .default_size([560.0, 320.0])
+                    .resizable(true)
+                    .show(ctx, |ui| {
+                        changed = views::render_segy_filter_panel(
+                            ui,
+                            &mut self.volumes[vi],
+                            &mut self.status_msg,
+                        );
+                    });
+                if changed {
+                    self.on_volume_filter_changed(vi);
+                }
+                if !open {
+                    self.nd_filter_vol_idx = None;
+                }
+            } else {
+                self.nd_filter_vol_idx = None;
+            }
         }
 
         // Floating Tools -> New / Edit 4D Animation window (Option 1: cleanly separated modes)
@@ -4523,28 +5279,32 @@ impl eframe::App for GViewerApp {
                     ui.label(RichText::new(&self.status_msg).size(11.0).color(pal.text_primary));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let stats = self.cache_manager.stats();
+                        let net = self.network_telemetry.snapshot();
                         let active_io = self.scheduler.active_requests();
                         let ram_mb = stats.ram_used_bytes as f32 / (1024.0 * 1024.0);
                         let disk_mb = stats.disk_used_bytes as f32 / (1024.0 * 1024.0);
-                        let cache_lbl = if active_io > 0 {
-                            format!(
-                                "I/O: {active_io}  ·  RAM: {ram_mb:.0}/{} MB  ·  Disk: {disk_mb:.0} MB  ·  Hit: {:.0}%",
-                                self.ram_budget_mb,
-                                stats.ram_hit_ratio()
-                            )
-                        } else {
-                            format!(
-                                "RAM: {ram_mb:.0}/{} MB  ·  Disk: {disk_mb:.0} MB  ·  Hit: {:.0}%",
-                                self.ram_budget_mb,
-                                stats.ram_hit_ratio()
-                            )
-                        };
+                        if active_io > 0 && ui.small_button("Stop").on_hover_text("Cancel in-flight slice & remote I/O").clicked() {
+                            self.scheduler.cancel_all();
+                        }
+                        let mut parts = Vec::new();
+                        if net.bytes_downloaded > 0 || net.requests_active > 0 {
+                            let rate_mb = net.bytes_per_sec as f32 / (1024.0 * 1024.0);
+                            let tot_mb = net.bytes_downloaded as f32 / (1024.0 * 1024.0);
+                            parts.push(format!("Net: {rate_mb:.1} MB/s ({tot_mb:.1} MB)"));
+                        }
+                        if active_io > 0 {
+                            parts.push(format!("I/O: {active_io}"));
+                        }
+                        parts.push(format!("RAM: {ram_mb:.0}/{} MB", self.ram_budget_mb));
+                        parts.push(format!("Disk: {disk_mb:.0} MB"));
+                        parts.push(format!("Hit: {:.0}%", stats.ram_hit_ratio()));
+                        let cache_lbl = parts.join("  ·  ");
                         if ui
                             .add(
                                 egui::Button::new(RichText::new(cache_lbl).size(10.5).color(pal.text_muted))
                                     .frame(false),
                             )
-                            .on_hover_text("Open Cache & Storage settings")
+                            .on_hover_text("Open Cache & Storage / Network I/O settings")
                             .clicked()
                         {
                             self.show_cache_window = !self.show_cache_window;
@@ -4559,6 +5319,7 @@ impl eframe::App for GViewerApp {
         let mut sync_3d_src: Option<(f32, f32, f32, Vec2)> = None;
         let mut link_slice_src: Option<(SliceAxis, usize, usize, usize, usize, Cube3DState)> = None;
         let mut link_4d_src: Option<usize> = None;
+        let mut nd_filter_req: Option<usize> = None;
 
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(pal.workspace_bg))
@@ -4576,7 +5337,7 @@ impl eframe::App for GViewerApp {
                             })
                             .or_else(|| if self.volumes.is_empty() { None } else { Some(0) });
                         if let Some(vi) = hdr_vi {
-                            views::render_headers_view(
+                            let filter_changed = views::render_headers_view(
                                 ui,
                                 &mut self.volumes[vi],
                                 &mut self.headers_selected_trace,
@@ -4584,9 +5345,12 @@ impl eframe::App for GViewerApp {
                                 &mut self.headers_cached_trace,
                                 &mut self.status_msg,
                             );
+                            if filter_changed {
+                                self.on_volume_filter_changed(vi);
+                            }
                         } else {
                             ui.centered_and_justified(|ui| {
-                                ui.label("No SEG-Y file loaded. Drop a SEG-Y file or use File -> Open SEG-Y.");
+                                ui.label("No dataset loaded. Open a Local Folder (Cmd+O) or Remote Folder (Cmd+Shift+O).");
                             });
                         }
                     }
@@ -4722,6 +5486,7 @@ impl eframe::App for GViewerApp {
                                                     &mut link_slice_src,
                                                     &mut link_4d_src,
                                                     &mut self.confirm_remove_win_obj,
+                                                    &mut nd_filter_req,
                                                     &dropped_os_files,
                                                     &mut os_drop_target_win,
                                                 );
@@ -4813,9 +5578,16 @@ impl eframe::App for GViewerApp {
                 }
             });
 
-        // Load any OS-dropped SEG-Y files
-        for p in dropped_os_files {
-            self.load_segy_path(&p, os_drop_target_win);
+        if let Some(vi) = nd_filter_req {
+            self.nd_filter_vol_idx = Some(vi);
+        }
+
+        // Open OS-dropped local project / Zarr / MDIO folders (ignore bare files)
+        let _ = os_drop_target_win;
+        if let Some(dir) = dropped_os_files.iter().find(|p| p.is_dir()).cloned() {
+            self.switch_to_folder(dir);
+        } else if !dropped_os_files.is_empty() {
+            self.status_msg = "Open a local or remote folder (symlinks to SEG-Y/Zarr inside folders are supported).".to_string();
         }
 
         // Apply Linked Windows Sync (zoom, camera, and slice) across active workspace
@@ -5037,4 +5809,40 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| Ok(Box::new(GViewerApp::new(cc, screenshot_path)))),
     )
+}
+
+#[cfg(all(test, unix))]
+mod folder_symlink_tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn local_folder_discovery_follows_segy_and_zarr_symlinks() {
+        let dir = std::env::temp_dir().join(format!("vp_folder_sym_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let proj_dir = dir.join("project");
+        let ext_dir = dir.join("external");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        std::fs::create_dir_all(ext_dir.join("real_cube.zarr")).unwrap();
+        std::fs::write(ext_dir.join("real_cube.zarr/zarr.json"), b"{}").unwrap();
+        std::fs::write(ext_dir.join("real_data.sgy"), b"fake").unwrap();
+
+        let segy_link = proj_dir.join("alias.sgy");
+        let segy_noext_link = proj_dir.join("alias_noext");
+        let zarr_link = proj_dir.join("linked_cube.zarr");
+        symlink(ext_dir.join("real_data.sgy"), &segy_link).unwrap();
+        symlink(ext_dir.join("real_data.sgy"), &segy_noext_link).unwrap();
+        symlink(ext_dir.join("real_cube.zarr"), &zarr_link).unwrap();
+
+        assert!(is_symlink_path(&segy_link));
+        assert!(is_segy_file_or_link(&segy_link));
+        assert!(is_segy_file_or_link(&segy_noext_link));
+        assert!(!is_segy_file_or_link(&zarr_link));
+
+        assert!(is_symlink_path(&zarr_link));
+        assert!(is_zarr_or_mdio_dir(&zarr_link));
+        assert!(!is_zarr_or_mdio_dir(&segy_link));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
