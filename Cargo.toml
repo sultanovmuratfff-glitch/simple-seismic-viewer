@@ -10,10 +10,13 @@ keywords = ["seismic", "segy", "geophysics", "viewer", "egui"]
 categories = ["science", "visualization", "gui"]
 
 [dependencies]
+async-trait = "0.1"
 eframe = "0.29"
 image = { version = "0.25", default-features = false, features = ["png"] }
+memmap2 = "0.9"
 rfd = "0.15"
 rustfft = "6.2"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 winit = "0.30"
 
 [target.'cfg(target_os = "macos")'.dependencies]
