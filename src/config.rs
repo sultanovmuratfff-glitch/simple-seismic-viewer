@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::cube3d::Cube3DState;
-use crate::dsp::Colormap;
+use crate::dsp::{ClipMode, Colormap, PhysicalUnit};
 use crate::segy::SliceAxis;
 
 const CONFIG_VERSION: &str = "VISCOPUPPY_CONFIG_V2";
@@ -14,6 +14,8 @@ pub struct SavedWindowObject {
     pub visible: bool,
     pub gain: f32,
     pub custom_clip: bool,
+    pub clip_mode: ClipMode,
+    pub clip_percentile: f32,
     pub clip_min: f32,
     pub clip_max: f32,
     pub agc_enabled: bool,
@@ -22,6 +24,7 @@ pub struct SavedWindowObject {
     pub show_color: bool,
     pub show_wiggle: bool,
     pub reversed_polarity: bool,
+    pub unit: PhysicalUnit,
 }
 
 #[derive(Clone, Debug)]
@@ -38,6 +41,7 @@ pub struct SavedWindow {
     pub zoom_x: f32,
     pub zoom_y: f32,
     pub true_aspect_ratio: bool,
+    pub show_colorbar: bool,
     pub cmap: Colormap,
     pub show_wiggle: bool,
     pub show_color: bool,
@@ -169,6 +173,11 @@ fn cmap_to_u8(c: Colormap) -> u8 {
         Colormap::BlueWhiteRed => 1,
         Colormap::Grayscale => 2,
         Colormap::SeismicClassic => 3,
+        Colormap::Turbo => 4,
+        Colormap::Jet => 5,
+        Colormap::Viridis => 6,
+        Colormap::Inferno => 7,
+        Colormap::Plasma => 8,
     }
 }
 
@@ -177,7 +186,52 @@ fn u8_to_cmap(v: u8) -> Colormap {
         1 => Colormap::BlueWhiteRed,
         2 => Colormap::Grayscale,
         3 => Colormap::SeismicClassic,
+        4 => Colormap::Turbo,
+        5 => Colormap::Jet,
+        6 => Colormap::Viridis,
+        7 => Colormap::Inferno,
+        8 => Colormap::Plasma,
         _ => Colormap::RedWhiteBlue,
+    }
+}
+
+fn clip_mode_to_u8(m: ClipMode) -> u8 {
+    match m {
+        ClipMode::SymmetricPercentile => 0,
+        ClipMode::AsymmetricPercentile => 1,
+        ClipMode::Manual => 2,
+    }
+}
+
+fn u8_to_clip_mode(v: u8) -> ClipMode {
+    match v {
+        1 => ClipMode::AsymmetricPercentile,
+        2 => ClipMode::Manual,
+        _ => ClipMode::SymmetricPercentile,
+    }
+}
+
+fn unit_to_u8(u: PhysicalUnit) -> u8 {
+    match u {
+        PhysicalUnit::Amplitude => 0,
+        PhysicalUnit::VelocityMs => 1,
+        PhysicalUnit::VelocityKms => 2,
+        PhysicalUnit::DensityGcm3 => 3,
+        PhysicalUnit::DensityKgm3 => 4,
+        PhysicalUnit::Impedance => 5,
+        PhysicalUnit::Gradient => 6,
+    }
+}
+
+fn u8_to_unit(v: u8) -> PhysicalUnit {
+    match v {
+        1 => PhysicalUnit::VelocityMs,
+        2 => PhysicalUnit::VelocityKms,
+        3 => PhysicalUnit::DensityGcm3,
+        4 => PhysicalUnit::DensityKgm3,
+        5 => PhysicalUnit::Impedance,
+        6 => PhysicalUnit::Gradient,
+        _ => PhysicalUnit::Amplitude,
     }
 }
 
@@ -246,7 +300,7 @@ impl AppConfig {
                 ));
                 for (wini, win) in ws.windows.iter().enumerate() {
                     out.push_str(&format!(
-                        "WIN|{}|{}|{}|{:.2}|{}|{}|{}|{}|{}|{}|{:.3}|{:.3}|{}|{}|{}|{}|{}|{}|{:.4}|{:.4}|{:.4}|{}|{}|{}|{}|{}|{}|{:.3}|{:.3}|{:.3}|{}\n",
+                        "WIN|{}|{}|{}|{:.2}|{}|{}|{}|{}|{}|{}|{:.3}|{:.3}|{}|{}|{}|{}|{}|{}|{:.4}|{:.4}|{:.4}|{}|{}|{}|{}|{}|{}|{:.3}|{:.3}|{:.3}|{}|{}\n",
                         wini,
                         if win.render_3d { 1 } else { 0 },
                         if win.show_subpanel { 1 } else { 0 },
@@ -278,14 +332,15 @@ impl AppConfig {
                         win.state_3d.cut_dip_deg,
                         win.state_3d.cut_offset,
                         if win.true_aspect_ratio { 1 } else { 0 },
+                        if win.show_colorbar { 1 } else { 0 },
                     ));
                     for item in &win.items {
                         out.push_str(&format!(
-                            "OBJ|{}|{}|{:.4}|{}|{:.4}|{:.4}|{}|{:.2}|{}|{}|{}|{}\n",
+                            "OBJ|{}|{}|{:.4}|{}|{:.4}|{:.4}|{}|{:.2}|{}|{}|{}|{}|{}|{:.2}|{}\n",
                             escape_field(&item.file_name),
                             if item.visible { 1 } else { 0 },
                             item.gain,
-                            if item.custom_clip { 1 } else { 0 },
+                            if item.clip_mode == ClipMode::Manual { 1 } else { 0 },
                             item.clip_min,
                             item.clip_max,
                             if item.agc_enabled { 1 } else { 0 },
@@ -294,6 +349,9 @@ impl AppConfig {
                             if item.show_color { 1 } else { 0 },
                             if item.show_wiggle { 1 } else { 0 },
                             if item.reversed_polarity { 1 } else { 0 },
+                            clip_mode_to_u8(item.clip_mode),
+                            item.clip_percentile,
+                            unit_to_u8(item.unit),
                         ));
                     }
                 }
@@ -393,6 +451,7 @@ impl AppConfig {
                         zoom_x: parts[11].parse::<f32>().ok().filter(|v| v.is_finite())?.max(0.05),
                         zoom_y: parts[12].parse::<f32>().ok().filter(|v| v.is_finite())?.max(0.05),
                         true_aspect_ratio: parts.get(31).map(|&p| p == "1").unwrap_or(false),
+                        show_colorbar: parts.get(32).map(|&p| p == "1").unwrap_or(true),
                         cmap: u8_to_cmap(parts[13].parse::<u8>().ok()?),
                         show_wiggle: parts[14] == "1",
                         show_color: parts[15] == "1",
@@ -430,11 +489,36 @@ impl AppConfig {
                             win.reversed_polarity,
                         )
                     };
+                    let custom_clip_legacy = parts[4] == "1";
+                    let (clip_mode, clip_percentile, unit) = if parts.len() >= 16 {
+                        (
+                            u8_to_clip_mode(parts[13].parse::<u8>().ok()?),
+                            parts[14]
+                                .parse::<f32>()
+                                .ok()
+                                .filter(|v| v.is_finite())
+                                .unwrap_or(99.0)
+                                .clamp(50.0, 100.0),
+                            u8_to_unit(parts[15].parse::<u8>().ok()?),
+                        )
+                    } else {
+                        (
+                            if custom_clip_legacy {
+                                ClipMode::Manual
+                            } else {
+                                ClipMode::SymmetricPercentile
+                            },
+                            99.0,
+                            PhysicalUnit::Amplitude,
+                        )
+                    };
                     win.items.push(SavedWindowObject {
                         file_name: unescape_field(parts[1]),
                         visible: parts[2] == "1",
                         gain: parts[3].parse::<f32>().ok()?,
-                        custom_clip: parts[4] == "1",
+                        custom_clip: custom_clip_legacy,
+                        clip_mode,
+                        clip_percentile,
                         clip_min: parts[5].parse::<f32>().ok()?,
                         clip_max: parts[6].parse::<f32>().ok()?,
                         agc_enabled: parts[7] == "1",
@@ -443,6 +527,7 @@ impl AppConfig {
                         show_color,
                         show_wiggle,
                         reversed_polarity,
+                        unit,
                     });
                 }
                 _ => {}
@@ -470,6 +555,7 @@ mod tests {
             zoom_x: 1.5,
             zoom_y: 2.0,
             true_aspect_ratio: true,
+            show_colorbar: true,
             cmap: Colormap::RedWhiteBlue,
             show_wiggle: false,
             show_color: true,
@@ -488,28 +574,34 @@ mod tests {
             visible: true,
             gain: 1.0,
             custom_clip: false,
-            clip_min: -1.0,
-            clip_max: 1.0,
+            clip_mode: ClipMode::AsymmetricPercentile,
+            clip_percentile: 99.5,
+            clip_min: 1500.0,
+            clip_max: 4500.0,
             agc_enabled: false,
             agc_win_ms: 200.0,
-            cmap: Colormap::Grayscale,
+            cmap: Colormap::Turbo,
             show_color: true,
             show_wiggle: false,
             reversed_polarity: true,
+            unit: PhysicalUnit::VelocityMs,
         };
         let obj2 = SavedWindowObject {
             file_name: "rtm_image.sgy".to_string(),
             visible: false,
             gain: 2.5,
             custom_clip: true,
+            clip_mode: ClipMode::Manual,
+            clip_percentile: 98.0,
             clip_min: -0.5,
             clip_max: 0.75,
             agc_enabled: true,
             agc_win_ms: 150.0,
-            cmap: Colormap::SeismicClassic,
+            cmap: Colormap::Viridis,
             show_color: false,
             show_wiggle: true,
             reversed_polarity: false,
+            unit: PhysicalUnit::DensityGcm3,
         };
 
         let mut cfg = AppConfig::default();
@@ -534,16 +626,22 @@ mod tests {
         assert_eq!(items.len(), 2);
 
         assert_eq!(items[0].file_name, "vp_model.sgy");
-        assert_eq!(items[0].cmap, Colormap::Grayscale);
+        assert_eq!(items[0].cmap, Colormap::Turbo);
+        assert_eq!(items[0].clip_mode, ClipMode::AsymmetricPercentile);
+        assert!((items[0].clip_percentile - 99.5).abs() < 0.05);
+        assert_eq!(items[0].unit, PhysicalUnit::VelocityMs);
         assert!(items[0].show_color);
         assert!(!items[0].show_wiggle);
         assert!(items[0].reversed_polarity);
 
         assert_eq!(items[1].file_name, "rtm_image.sgy");
-        assert_eq!(items[1].cmap, Colormap::SeismicClassic);
+        assert_eq!(items[1].cmap, Colormap::Viridis);
+        assert_eq!(items[1].clip_mode, ClipMode::Manual);
+        assert_eq!(items[1].unit, PhysicalUnit::DensityGcm3);
         assert!(!items[1].show_color);
         assert!(items[1].show_wiggle);
         assert!(!items[1].reversed_polarity);
+        assert!(fcfg.workspaces[0].windows[0].show_colorbar);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use crate::dsp::{map_amplitude_to_rgb, normalize_amp, Colormap};
+use crate::dsp::{compute_clip_range, map_amplitude_to_rgb, normalize_range, ClipMode, Colormap};
 use crate::segy::{SeismicVolume, SliceAxis};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Stroke, Vec2};
 
@@ -106,10 +106,10 @@ pub fn render_cube_3d(
     reversed_polarity: bool,
     true_aspect_ratio: bool,
     gain: f32,
-    custom_clip: bool,
+    clip_mode: ClipMode,
+    clip_percentile: f32,
     clip_min: f32,
     clip_max: f32,
-    clip_val: f32,
 ) -> bool {
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, Color32::from_rgb(248, 249, 252));
@@ -167,11 +167,7 @@ pub fn render_cube_3d(
     };
     let box_pt = |u: f32, v: f32, w: f32| Vec3::new((u - 0.5) * 2.0 * hx, (v - 0.5) * 2.0 * hy, (w - 0.5) * 2.0 * hz);
 
-    let auto_clip = if clip_val > 1e-9 {
-        clip_val
-    } else {
-        vol.max_amp.abs().max(vol.min_amp.abs()).max(1e-6)
-    };
+    let (lo, hi) = compute_clip_range(&vol.samples, clip_mode, clip_percentile, clip_min, clip_max);
 
     let mut quads: Vec<Quad> = Vec::with_capacity(7200);
     let res_u = 38usize;
@@ -216,7 +212,7 @@ pub fn render_cube_3d(
                 let (q3, d3) = project(p01, state.yaw_deg, state.pitch_deg, center, scale);
 
                 let pol = if reversed_polarity { -1.0 } else { 1.0 };
-                let norm = normalize_amp(amp, gain, custom_clip, clip_min, clip_max, auto_clip) * pol;
+                let norm = normalize_range(amp, lo, hi, gain) * pol;
                 let rgb = map_amplitude_to_rgb(norm, cmap);
                 quads.push(Quad {
                     pts: [q0, q1, q2, q3],

@@ -10,15 +10,114 @@ pub enum Colormap {
     BlueWhiteRed,
     Grayscale,
     SeismicClassic,
+    Turbo,
+    Jet,
+    Viridis,
+    Inferno,
+    Plasma,
 }
 
 impl Colormap {
+    pub const ALL: [Colormap; 9] = [
+        Colormap::RedWhiteBlue,
+        Colormap::BlueWhiteRed,
+        Colormap::Grayscale,
+        Colormap::SeismicClassic,
+        Colormap::Turbo,
+        Colormap::Jet,
+        Colormap::Viridis,
+        Colormap::Inferno,
+        Colormap::Plasma,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             Colormap::RedWhiteBlue => "Red-White-Blue",
             Colormap::BlueWhiteRed => "Blue-White-Red",
             Colormap::Grayscale => "Grayscale",
             Colormap::SeismicClassic => "Seismic Classic",
+            Colormap::Turbo => "Turbo",
+            Colormap::Jet => "Jet",
+            Colormap::Viridis => "Viridis",
+            Colormap::Inferno => "Inferno",
+            Colormap::Plasma => "Plasma",
+        }
+    }
+
+    pub fn is_sequential(self) -> bool {
+        matches!(
+            self,
+            Colormap::Turbo | Colormap::Jet | Colormap::Viridis | Colormap::Inferno | Colormap::Plasma
+        )
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ClipMode {
+    SymmetricPercentile,
+    AsymmetricPercentile,
+    Manual,
+}
+
+impl ClipMode {
+    pub const ALL: [ClipMode; 3] = [
+        ClipMode::SymmetricPercentile,
+        ClipMode::AsymmetricPercentile,
+        ClipMode::Manual,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ClipMode::SymmetricPercentile => "Sym %",
+            ClipMode::AsymmetricPercentile => "Asym %",
+            ClipMode::Manual => "Manual",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PhysicalUnit {
+    Amplitude,
+    VelocityMs,
+    VelocityKms,
+    DensityGcm3,
+    DensityKgm3,
+    Impedance,
+    Gradient,
+}
+
+impl PhysicalUnit {
+    pub const ALL: [PhysicalUnit; 7] = [
+        PhysicalUnit::Amplitude,
+        PhysicalUnit::VelocityMs,
+        PhysicalUnit::VelocityKms,
+        PhysicalUnit::DensityGcm3,
+        PhysicalUnit::DensityKgm3,
+        PhysicalUnit::Impedance,
+        PhysicalUnit::Gradient,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PhysicalUnit::Amplitude => "Amplitude",
+            PhysicalUnit::VelocityMs => "m/s",
+            PhysicalUnit::VelocityKms => "km/s",
+            PhysicalUnit::DensityGcm3 => "g/cm³",
+            PhysicalUnit::DensityKgm3 => "kg/m³",
+            PhysicalUnit::Impedance => "kg/(m²·s)",
+            PhysicalUnit::Gradient => "Gradient",
+        }
+    }
+
+    pub fn short_unit(self) -> &'static str {
+        match self {
+            PhysicalUnit::Amplitude => "",
+            PhysicalUnit::VelocityMs => "m/s",
+            PhysicalUnit::VelocityKms => "km/s",
+            PhysicalUnit::DensityGcm3 => "g/cm³",
+            PhysicalUnit::DensityKgm3 => "kg/m³",
+            PhysicalUnit::Impedance => "kg/(m²·s)",
+            PhysicalUnit::Gradient => "grad",
         }
     }
 }
@@ -40,7 +139,77 @@ pub fn apply_qclip(trace: &mut [f32], q: f32) {
     }
 }
 
+/// Compute `[lo, hi]` clip range from data using symmetric/asymmetric percentile clipping or manual bounds.
+pub fn compute_clip_range(
+    data: &[f32],
+    mode: ClipMode,
+    percentile: f32,
+    manual_min: f32,
+    manual_max: f32,
+) -> (f32, f32) {
+    if mode == ClipMode::Manual {
+        let lo = manual_min.min(manual_max);
+        let hi = manual_max.max(lo + 1e-9);
+        return (lo, hi);
+    }
+
+    let stride = (data.len() / 250_000).max(1);
+    let mut vals: Vec<f32> = data
+        .iter()
+        .step_by(stride)
+        .copied()
+        .filter(|v| v.is_finite())
+        .collect();
+    if vals.is_empty() {
+        return (-1.0, 1.0);
+    }
+    let n = vals.len();
+    let pct = percentile.clamp(50.0, 100.0);
+
+    match mode {
+        ClipMode::SymmetricPercentile => {
+            for v in &mut vals {
+                *v = v.abs();
+            }
+            let idx = (((pct / 100.0) * (n - 1) as f32).round() as usize).min(n - 1);
+            let (_, nth, _) = vals.select_nth_unstable_by(idx, |a, b| a.total_cmp(b));
+            let q = (*nth).max(1e-9);
+            (-q, q)
+        }
+        ClipMode::AsymmetricPercentile => {
+            let tail = ((100.0 - pct) * 0.5 / 100.0).clamp(0.0, 0.25);
+            let idx_lo = ((tail * (n - 1) as f32).floor() as usize).min(n - 1);
+            let idx_hi = (((1.0 - tail) * (n - 1) as f32).ceil() as usize).min(n - 1).max(idx_lo);
+            let lo = *vals.select_nth_unstable_by(idx_lo, |a, b| a.total_cmp(b)).1;
+            let hi = *vals.select_nth_unstable_by(idx_hi, |a, b| a.total_cmp(b)).1;
+            (lo, hi.max(lo + 1e-9))
+        }
+        ClipMode::Manual => unreachable!(),
+    }
+}
+
+/// Normalize a value inside `[lo, hi]` into `[-1, +1]` (before clamping), scaled by `gain`.
+#[inline]
+pub fn normalize_range(amp: f32, lo: f32, hi: f32, gain: f32) -> f32 {
+    let lo = lo.min(hi);
+    let hi = hi.max(lo + 1e-9);
+    let mid = 0.5 * (lo + hi);
+    let half = 0.5 * (hi - lo);
+    ((amp - mid) / half) * gain
+}
+
+/// Effective value range mapped to `[-1, +1]` after applying `gain`.
+#[inline]
+pub fn effective_display_range(lo: f32, hi: f32, gain: f32) -> (f32, f32) {
+    let lo = lo.min(hi);
+    let hi = hi.max(lo + 1e-9);
+    let mid = 0.5 * (lo + hi);
+    let half = 0.5 * (hi - lo) / gain.abs().max(1e-6);
+    (mid - half, mid + half)
+}
+
 /// Normalize an amplitude value using either custom `[clip_min, clip_max]` or symmetric `auto_clip_val`, scaled by per-object `gain`.
+#[allow(dead_code)]
 #[inline]
 pub fn normalize_amp(
     amp: f32,
@@ -51,11 +220,7 @@ pub fn normalize_amp(
     auto_clip_val: f32,
 ) -> f32 {
     if custom_clip {
-        let lo = clip_min.min(clip_max);
-        let hi = clip_max.max(lo + 1e-9);
-        let mid = 0.5 * (lo + hi);
-        let half = 0.5 * (hi - lo);
-        ((amp - mid) / half) * gain
+        normalize_range(amp, clip_min, clip_max, gain)
     } else {
         let denom = auto_clip_val.max(1e-9);
         (amp / denom) * gain
@@ -63,8 +228,109 @@ pub fn normalize_amp(
 }
 
 #[inline]
+fn sample_lut(stops: &[[u8; 3]], u: f32) -> [u8; 3] {
+    let x = u.clamp(0.0, 1.0) * (stops.len() - 1) as f32;
+    let i0 = (x.floor() as usize).min(stops.len() - 1);
+    let i1 = (i0 + 1).min(stops.len() - 1);
+    let f = x - i0 as f32;
+    let c0 = stops[i0];
+    let c1 = stops[i1];
+    [
+        (c0[0] as f32 + (c1[0] as f32 - c0[0] as f32) * f).round() as u8,
+        (c0[1] as f32 + (c1[1] as f32 - c0[1] as f32) * f).round() as u8,
+        (c0[2] as f32 + (c1[2] as f32 - c0[2] as f32) * f).round() as u8,
+    ]
+}
+
+const VIRIDIS_STOPS: [[u8; 3]; 16] = [
+    [68, 1, 84],
+    [72, 23, 105],
+    [72, 43, 122],
+    [66, 64, 134],
+    [57, 85, 140],
+    [48, 104, 142],
+    [40, 121, 142],
+    [33, 138, 141],
+    [30, 155, 138],
+    [38, 173, 129],
+    [62, 189, 114],
+    [98, 203, 95],
+    [141, 215, 73],
+    [186, 222, 47],
+    [226, 228, 29],
+    [253, 231, 37],
+];
+
+const INFERNO_STOPS: [[u8; 3]; 16] = [
+    [0, 0, 4],
+    [14, 11, 41],
+    [40, 11, 84],
+    [72, 11, 108],
+    [104, 21, 110],
+    [136, 34, 106],
+    [168, 46, 95],
+    [198, 60, 77],
+    [222, 81, 56],
+    [239, 109, 36],
+    [249, 140, 15],
+    [252, 173, 18],
+    [249, 205, 53],
+    [244, 232, 102],
+    [245, 249, 152],
+    [252, 255, 164],
+];
+
+const PLASMA_STOPS: [[u8; 3]; 16] = [
+    [13, 8, 135],
+    [47, 5, 150],
+    [76, 2, 161],
+    [104, 0, 168],
+    [132, 5, 167],
+    [158, 24, 157],
+    [181, 47, 140],
+    [201, 70, 122],
+    [219, 92, 104],
+    [234, 114, 87],
+    [245, 139, 71],
+    [252, 166, 54],
+    [253, 195, 40],
+    [248, 223, 37],
+    [240, 249, 33],
+    [240, 249, 33],
+];
+
+const JET_STOPS: [[u8; 3]; 9] = [
+    [0, 0, 127],
+    [0, 0, 255],
+    [0, 127, 255],
+    [0, 255, 255],
+    [127, 255, 127],
+    [255, 255, 0],
+    [255, 127, 0],
+    [255, 0, 0],
+    [127, 0, 0],
+];
+
+#[inline]
+fn turbo_rgb(x: f32) -> [u8; 3] {
+    let x = x.clamp(0.0, 1.0);
+    let r = 0.13572138
+        + x * (4.61539260 + x * (-42.66032258 + x * (132.13108234 + x * (-152.94239396 + x * 59.28637943))));
+    let g = 0.09140261
+        + x * (2.19418839 + x * (4.84296658 + x * (-14.18503333 + x * (4.27729857 + x * 2.82956604))));
+    let b = 0.10667330
+        + x * (12.64194608 + x * (-60.58204836 + x * (110.36276771 + x * (-89.90310912 + x * 27.34824973))));
+    [
+        (r.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (g.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (b.clamp(0.0, 1.0) * 255.0).round() as u8,
+    ]
+}
+
+#[inline]
 pub fn map_amplitude_to_rgb(norm: f32, cmap: Colormap) -> [u8; 3] {
     let t = norm.clamp(-1.0, 1.0);
+    let u01 = (t * 0.5 + 0.5).clamp(0.0, 1.0);
     match cmap {
         Colormap::RedWhiteBlue => {
             // Positive = red, zero = white, negative = blue
@@ -92,7 +358,7 @@ pub fn map_amplitude_to_rgb(norm: f32, cmap: Colormap) -> [u8; 3] {
             }
         }
         Colormap::Grayscale => {
-            let v = ((t * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
+            let v = (u01 * 255.0).round().clamp(0.0, 255.0) as u8;
             [v, v, v]
         }
         Colormap::SeismicClassic => {
@@ -109,29 +375,38 @@ pub fn map_amplitude_to_rgb(norm: f32, cmap: Colormap) -> [u8; 3] {
                 [r, g, b]
             }
         }
+        Colormap::Turbo => turbo_rgb(u01),
+        Colormap::Jet => sample_lut(&JET_STOPS, u01),
+        Colormap::Viridis => sample_lut(&VIRIDIS_STOPS, u01),
+        Colormap::Inferno => sample_lut(&INFERNO_STOPS, u01),
+        Colormap::Plasma => sample_lut(&PLASMA_STOPS, u01),
     }
 }
 
-/// RMS sliding-window Automatic Gain Control (AGC).
+/// RMS sliding-window Automatic Gain Control (AGC) in O(N) via prefix sums.
 pub fn apply_rms_agc(trace: &mut [f32], half_win: usize) {
     let n = trace.len();
     if n == 0 || half_win == 0 {
         return;
     }
-    let mut out = vec![0.0f32; n];
     let hw = half_win.min(n);
+    let mut prefix_sq = Vec::with_capacity(n + 1);
+    prefix_sq.push(0.0_f64);
+    let mut acc = 0.0_f64;
+    for &v in trace.iter() {
+        let vd = if v.is_finite() { v as f64 } else { 0.0 };
+        acc += vd * vd;
+        prefix_sq.push(acc);
+    }
     for i in 0..n {
         let lo = i.saturating_sub(hw);
         let hi = (i + hw + 1).min(n);
-        let count = (hi - lo) as f32;
-        let mut sum_sq = 0.0f32;
-        for &v in &trace[lo..hi] {
-            sum_sq += v * v;
-        }
-        let rms = (sum_sq / count).sqrt();
-        out[i] = if rms > 1e-12 { trace[i] / rms } else { 0.0 };
+        let count = (hi - lo) as f64;
+        let sum_sq = (prefix_sq[hi] - prefix_sq[lo]).max(0.0);
+        let rms = (sum_sq / count).sqrt() as f32;
+        let v = trace[i];
+        trace[i] = if rms > 1e-12 && v.is_finite() { v / rms } else { 0.0 };
     }
-    trace.copy_from_slice(&out);
 }
 
 /// Gaussian-weighted Automatic Gain Control (GAGC).
@@ -347,4 +622,91 @@ pub fn resample_volume(vol: &SeismicVolume, new_dt_ms: f32) -> SeismicVolume {
     }
     out.recompute_stats();
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sequential_colormaps_produce_valid_distinct_endpoints() {
+        for cm in [
+            Colormap::Turbo,
+            Colormap::Jet,
+            Colormap::Viridis,
+            Colormap::Inferno,
+            Colormap::Plasma,
+        ] {
+            assert!(cm.is_sequential());
+            let c_lo = map_amplitude_to_rgb(-1.0, cm);
+            let c_mid = map_amplitude_to_rgb(0.0, cm);
+            let c_hi = map_amplitude_to_rgb(1.0, cm);
+            assert_ne!(c_lo, c_hi);
+            assert_ne!(c_lo, c_mid);
+        }
+        assert!(!Colormap::RedWhiteBlue.is_sequential());
+    }
+
+    #[test]
+    fn symmetric_percentile_clip_rejects_singularities() {
+        let mut data: Vec<f32> = (-100..=100).map(|i| i as f32 * 0.01).collect();
+        data.push(1.0e6);
+        data.push(-1.0e6);
+        let (lo, hi) = compute_clip_range(&data, ClipMode::SymmetricPercentile, 98.0, 0.0, 0.0);
+        assert!(lo < 0.0 && hi > 0.0);
+        assert!((lo + hi).abs() < 1e-5);
+        assert!(hi < 5.0, "singularity leaked into clip: {hi}");
+    }
+
+    #[test]
+    fn asymmetric_percentile_clip_preserves_positive_velocity_range() {
+        let mut data: Vec<f32> = (0..1000).map(|i| 1500.0 + (i as f32 / 999.0) * 3000.0).collect();
+        data.push(1.0e5);
+        data.push(10.0);
+        let (lo, hi) = compute_clip_range(&data, ClipMode::AsymmetricPercentile, 99.0, 0.0, 0.0);
+        assert!(lo >= 1490.0 && lo <= 1600.0, "unexpected lo: {lo}");
+        assert!(hi >= 4400.0 && hi <= 4600.0, "unexpected hi: {hi}");
+    }
+
+    #[test]
+    fn asymmetric_manual_normalize_and_display_range() {
+        let lo = 1500.0;
+        let hi = 4500.0;
+        assert!((normalize_range(1500.0, lo, hi, 1.0) + 1.0).abs() < 1e-5);
+        assert!((normalize_range(3000.0, lo, hi, 1.0)).abs() < 1e-5);
+        assert!((normalize_range(4500.0, lo, hi, 1.0) - 1.0).abs() < 1e-5);
+        let (d_lo, d_hi) = effective_display_range(lo, hi, 2.0);
+        assert!((d_lo - 2250.0).abs() < 1e-3);
+        assert!((d_hi - 3750.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn rms_agc_matches_naive_and_handles_zeros() {
+        let orig: Vec<f32> = (0..64)
+            .map(|i| {
+                let env = if i < 20 { 0.2 } else if i < 45 { 5.0 } else { 0.5 };
+                env * ((i as f32 * 0.37).sin())
+            })
+            .collect();
+        let hw = 7usize;
+        let mut fast = orig.clone();
+        apply_rms_agc(&mut fast, hw);
+
+        for i in 0..orig.len() {
+            let lo = i.saturating_sub(hw);
+            let hi = (i + hw + 1).min(orig.len());
+            let sum_sq: f64 = orig[lo..hi].iter().map(|&v| (v as f64) * (v as f64)).sum();
+            let rms = (sum_sq / (hi - lo) as f64).sqrt() as f32;
+            let expected = if rms > 1e-12 { orig[i] / rms } else { 0.0 };
+            assert!(
+                (fast[i] - expected).abs() < 1e-5,
+                "mismatch at {i}: fast={} expected={expected}",
+                fast[i]
+            );
+        }
+
+        let mut zeros = vec![0.0_f32; 32];
+        apply_rms_agc(&mut zeros, 5);
+        assert!(zeros.iter().all(|&v| v == 0.0 && v.is_finite()));
+    }
 }

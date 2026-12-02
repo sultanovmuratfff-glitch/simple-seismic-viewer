@@ -1,6 +1,24 @@
-use crate::dsp::{map_amplitude_to_rgb, normalize_amp, Colormap};
+use crate::dsp::{
+    compute_clip_range, effective_display_range, map_amplitude_to_rgb, normalize_range, ClipMode, Colormap,
+    PhysicalUnit,
+};
 use crate::segy::{HeaderPlotField, Slice2D};
 use eframe::egui::{self, Color32, ColorImage, FontId, Pos2, Rect, Stroke, TextureHandle, TextureOptions, Vec2};
+
+fn format_cb_val(v: f32) -> String {
+    let av = v.abs();
+    if av < 1e-12 {
+        "0".to_string()
+    } else if av >= 100_000.0 || av < 0.001 {
+        format!("{v:.2e}")
+    } else if av >= 100.0 {
+        format!("{v:.0}")
+    } else if av >= 1.0 {
+        format!("{v:.2}")
+    } else {
+        format!("{v:.3}")
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WiggleFill {
@@ -54,6 +72,8 @@ pub struct Seismic2DState {
     pub zoom_y: f32,
     pub pan: Vec2,
     pub true_aspect_ratio: bool,
+    pub show_colorbar: bool,
+    pub eff_range: (f32, f32),
     pub show_color: bool,
     pub show_wiggle: bool,
     pub show_timelines: bool,
@@ -77,6 +97,8 @@ impl Default for Seismic2DState {
             zoom_y: 1.0,
             pan: Vec2::ZERO,
             true_aspect_ratio: false,
+            show_colorbar: true,
+            eff_range: (-1.0, 1.0),
             show_color: true,
             show_wiggle: false,
             show_timelines: false,
@@ -143,10 +165,11 @@ pub fn render_seismic_2d(
     show_wiggle: bool,
     reversed_polarity: bool,
     gain: f32,
-    custom_clip: bool,
+    clip_mode: ClipMode,
+    clip_percentile: f32,
     clip_min: f32,
     clip_max: f32,
-    clip_val: f32,
+    unit: PhysicalUnit,
     desired_key: u64,
 ) -> bool {
     let painter = ui.painter_at(rect);
@@ -155,36 +178,41 @@ pub fn render_seismic_2d(
     let header_h = if state.show_header_plot { 32.0 } else { 0.0 };
     let top_axis_h = 22.0;
     let left_axis_w = 42.0;
+    let colorbar_w = if state.show_colorbar && rect.width() > 240.0 { 74.0 } else { 0.0 };
+    let plot_right = (rect.right() - colorbar_w).max(rect.left() + left_axis_w + 20.0);
 
     let plot_rect = Rect::from_min_max(
         Pos2::new(rect.left() + left_axis_w, rect.top() + header_h + top_axis_h),
-        rect.max,
+        Pos2::new(plot_right, rect.bottom()),
     );
     let hdr_rect = Rect::from_min_max(
         Pos2::new(rect.left() + left_axis_w, rect.top()),
-        Pos2::new(rect.right(), rect.top() + header_h),
+        Pos2::new(plot_right, rect.top() + header_h),
     );
     let top_axis_rect = Rect::from_min_max(
         Pos2::new(rect.left() + left_axis_w, rect.top() + header_h),
-        Pos2::new(rect.right(), rect.top() + header_h + top_axis_h),
+        Pos2::new(plot_right, rect.top() + header_h + top_axis_h),
     );
     let left_axis_rect = Rect::from_min_max(
         Pos2::new(rect.left(), rect.top() + header_h + top_axis_h),
         Pos2::new(rect.left() + left_axis_w, rect.bottom()),
     );
 
-    // Build/update texture if needed
+    let pol = if reversed_polarity { -1.0 } else { 1.0 };
+
+    // Build/update texture & cached percentile/manual clip range if needed
     if state.tex.is_none() || state.tex_key != desired_key {
+        let (lo, hi) = compute_clip_range(&slice.data, clip_mode, clip_percentile, clip_min, clip_max);
+        state.eff_range = (lo, hi);
         let w = slice.cols.max(1);
         let h = slice.rows.max(1);
         let mut pixels = vec![Color32::WHITE; w * h];
-        let pol = if reversed_polarity { -1.0 } else { 1.0 };
 
         for c in 0..slice.cols {
             let col_off = c * slice.rows;
             for r in 0..slice.rows {
                 let amp = slice.data[col_off + r];
-                let norm = normalize_amp(amp, gain, custom_clip, clip_min, clip_max, clip_val) * pol;
+                let norm = normalize_range(amp, lo, hi, gain) * pol;
                 let rgb = map_amplitude_to_rgb(norm, cmap);
                 pixels[r * w + c] = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
             }
@@ -380,6 +408,7 @@ pub fn render_seismic_2d(
         let amp_px = (trace_w * step_col as f32 * 0.85).min(24.0);
         let wiggle_stroke = Stroke::new(1.0, Color32::from_rgb(28, 32, 40));
 
+        let (eff_lo, eff_hi) = state.eff_range;
         for c in (0..slice.cols).step_by(step_col) {
             let cx = content_rect.left() + ((c as f32 + 0.5) / slice.cols as f32) * content_rect.width();
             if cx < plot_rect.left() - 20.0 || cx > plot_rect.right() + 20.0 {
@@ -389,7 +418,7 @@ pub fn render_seismic_2d(
             let mut pts = Vec::with_capacity(slice.rows);
             for r in 0..slice.rows {
                 let y = content_rect.top() + (r as f32 / (slice.rows - 1) as f32) * content_rect.height();
-                let norm = normalize_amp(slice.data[col_off + r], gain, custom_clip, clip_min, clip_max, clip_val) * pol;
+                let norm = normalize_range(slice.data[col_off + r], eff_lo, eff_hi, gain) * pol;
                 let x = cx + norm.clamp(-1.5, 1.5) * amp_px;
                 pts.push(Pos2::new(x, y));
                 if state.wiggle_fill == WiggleFill::Positive && x > cx + 0.3 {
@@ -628,11 +657,17 @@ pub fn render_seismic_2d(
                     if !hdr_info.is_empty() {
                         ui.label(egui::RichText::new(hdr_info).size(10.5).monospace());
                     }
+                    let unit_sfx = unit.short_unit();
+                    let val_str = if unit_sfx.is_empty() {
+                        format!("{amp_readout:.6}")
+                    } else {
+                        format!("{amp_readout:.4} {unit_sfx}")
+                    };
                     ui.label(egui::RichText::new(format!(
-                        "T: {:.2} ms  [{}]   Amp: {:.6}",
+                        "T: {:.2} ms  [{}]   {}: {val_str}",
                         time_readout,
                         r,
-                        amp_readout
+                        if unit == PhysicalUnit::Amplitude { "Amp" } else { "Val" }
                     )).size(11.0).monospace());
                     ui.label(egui::RichText::new(format!(
                         "Min: {:.4}  Max: {:.4}  RMS: {:.4}",
@@ -663,10 +698,16 @@ pub fn render_seismic_2d(
         }
     }
 
-    let pill_text = if slice.is_time_slice {
-        format!("A: {:.4}   XL: {:.0}   IL: {}", amp_readout, time_readout, trc_readout)
+    let unit_sfx = unit.short_unit();
+    let val_pill = if unit_sfx.is_empty() {
+        format!("{amp_readout:.4}")
     } else {
-        format!("A: {:.4}   T: {:.2}ms   Trc: {}", amp_readout, time_readout, trc_readout)
+        format!("{amp_readout:.2} {unit_sfx}")
+    };
+    let pill_text = if slice.is_time_slice {
+        format!("V: {val_pill}   XL: {:.0}   IL: {}", time_readout, trc_readout)
+    } else {
+        format!("V: {val_pill}   T: {:.2}ms   Trc: {}", time_readout, trc_readout)
     };
     let pill_galley = plot_painter.layout_no_wrap(pill_text, FontId::proportional(11.0), Color32::from_rgb(55, 62, 74));
     let pill_rect = Rect::from_min_size(
@@ -677,9 +718,73 @@ pub fn render_seismic_2d(
         pill_rect,
         4.0,
         Color32::from_rgba_unmultiplied(255, 255, 255, 232),
-        Stroke::new(1.0, Color32::from_rgb(214, 220, 230)),
+        Stroke::new(1.0_f32, Color32::from_rgb(214, 220, 230)),
     );
     plot_painter.galley(pill_rect.min + Vec2::new(7.0, 3.0), pill_galley, Color32::from_rgb(55, 62, 74));
+
+    // Draw right-side Colorbar with physical unit & asymmetric [min, max] ticks
+    if colorbar_w > 0.0 {
+        let cb_panel = Rect::from_min_max(
+            Pos2::new(plot_right, rect.top()),
+            rect.max,
+        );
+        let cp = ui.painter_at(cb_panel);
+        cp.rect_filled(cb_panel, 0.0, Color32::from_rgb(250, 251, 253));
+        cp.line_segment(
+            [Pos2::new(cb_panel.left(), cb_panel.top()), Pos2::new(cb_panel.left(), cb_panel.bottom())],
+            Stroke::new(1.0_f32, Color32::from_rgb(205, 210, 220)),
+        );
+
+        cp.text(
+            Pos2::new(cb_panel.center().x, cb_panel.top() + 10.0),
+            egui::Align2::CENTER_CENTER,
+            unit.label(),
+            FontId::proportional(10.0),
+            Color32::from_rgb(55, 62, 74),
+        );
+
+        let bar_top = (cb_panel.top() + header_h + top_axis_h + 6.0).min(cb_panel.bottom() - 40.0);
+        let bar_bot = (cb_panel.bottom() - 12.0).max(bar_top + 20.0);
+        let bar_rect = Rect::from_min_max(
+            Pos2::new(cb_panel.left() + 7.0, bar_top),
+            Pos2::new(cb_panel.left() + 20.0, bar_bot),
+        );
+
+        let steps = 64usize;
+        let band_h = bar_rect.height() / steps as f32;
+        for si in 0..steps {
+            let f0 = si as f32 / steps as f32;
+            let f1 = (si + 1) as f32 / steps as f32;
+            let fm = 0.5 * (f0 + f1);
+            // Top is +1.0 (max), bottom is -1.0 (min)
+            let t_norm = (1.0 - 2.0 * fm) * pol;
+            let rgb = map_amplitude_to_rgb(t_norm, cmap);
+            let band_r = Rect::from_min_max(
+                Pos2::new(bar_rect.left(), bar_rect.top() + si as f32 * band_h),
+                Pos2::new(bar_rect.right(), bar_rect.top() + (si + 1) as f32 * band_h + 0.5),
+            );
+            cp.rect_filled(band_r, 0.0, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+        }
+        cp.rect_stroke(bar_rect, 0.0, Stroke::new(1.0_f32, Color32::from_rgb(90, 96, 108)));
+
+        let (disp_lo, disp_hi) = effective_display_range(state.eff_range.0, state.eff_range.1, gain);
+        for ti in 0..=4 {
+            let frac = ti as f32 / 4.0;
+            let y = bar_rect.top() + frac * bar_rect.height();
+            let val = disp_hi + (disp_lo - disp_hi) * frac;
+            cp.line_segment(
+                [Pos2::new(bar_rect.right(), y), Pos2::new(bar_rect.right() + 4.0, y)],
+                Stroke::new(1.0_f32, Color32::from_rgb(90, 96, 108)),
+            );
+            cp.text(
+                Pos2::new(bar_rect.right() + 6.0, y.clamp(bar_rect.top() + 5.0, bar_rect.bottom() - 5.0)),
+                egui::Align2::LEFT_CENTER,
+                format_cb_val(val),
+                FontId::monospace(9.0),
+                Color32::from_rgb(55, 62, 74),
+            );
+        }
+    }
     view_changed
 }
 

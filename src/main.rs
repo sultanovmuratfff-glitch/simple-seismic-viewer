@@ -9,10 +9,12 @@ mod views;
 
 use config::{AppConfig, FolderConfig, SavedWindow, SavedWindowObject, SavedWorkspace};
 use cube3d::{render_cube_3d, Cube3DState};
-use dsp::{apply_bandpass, apply_rms_agc, compute_trace_fft, Colormap};
+use dsp::{apply_bandpass, apply_rms_agc, compute_trace_fft, ClipMode, Colormap, PhysicalUnit};
 use eframe::egui::{self, Color32, FontId, Key, Pos2, Rect, RichText, Stroke, Vec2};
 use segy::{SeismicVolume, Slice2D, SliceAxis};
 use seismic2d::{render_seismic_2d, Seismic2DState, Trace1DState};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 
 #[cfg(target_os = "macos")]
@@ -30,6 +32,11 @@ struct MacMenuBar {
     cmap_bwr_id: muda::MenuId,
     cmap_gray_id: muda::MenuId,
     cmap_classic_id: muda::MenuId,
+    cmap_turbo_id: muda::MenuId,
+    cmap_jet_id: muda::MenuId,
+    cmap_viridis_id: muda::MenuId,
+    cmap_inferno_id: muda::MenuId,
+    cmap_plasma_id: muda::MenuId,
     op_hdr_id: muda::MenuId,
     op_wiggle_id: muda::MenuId,
     op_color_id: muda::MenuId,
@@ -84,6 +91,11 @@ impl MacMenuBar {
         let cmap_bwr = muda::MenuItem::new("Colormap: Blue-White-Red", true, None);
         let cmap_gray = muda::MenuItem::new("Colormap: Grayscale", true, None);
         let cmap_classic = muda::MenuItem::new("Colormap: Seismic Classic", true, None);
+        let cmap_turbo = muda::MenuItem::new("Colormap: Turbo", true, None);
+        let cmap_jet = muda::MenuItem::new("Colormap: Jet", true, None);
+        let cmap_viridis = muda::MenuItem::new("Colormap: Viridis", true, None);
+        let cmap_inferno = muda::MenuItem::new("Colormap: Inferno", true, None);
+        let cmap_plasma = muda::MenuItem::new("Colormap: Plasma", true, None);
         let op_hdr = muda::MenuItem::new("Toggle Header Plot", true, None);
         let op_wiggle = muda::MenuItem::new("Toggle Wiggle (W)", true, None);
         let op_color = muda::MenuItem::new("Toggle Color", true, None);
@@ -97,6 +109,11 @@ impl MacMenuBar {
             &cmap_bwr,
             &cmap_gray,
             &cmap_classic,
+            &cmap_turbo,
+            &cmap_jet,
+            &cmap_viridis,
+            &cmap_inferno,
+            &cmap_plasma,
             &muda::PredefinedMenuItem::separator(),
             &op_hdr,
             &op_wiggle,
@@ -134,6 +151,11 @@ impl MacMenuBar {
             cmap_bwr_id: cmap_bwr.id().clone(),
             cmap_gray_id: cmap_gray.id().clone(),
             cmap_classic_id: cmap_classic.id().clone(),
+            cmap_turbo_id: cmap_turbo.id().clone(),
+            cmap_jet_id: cmap_jet.id().clone(),
+            cmap_viridis_id: cmap_viridis.id().clone(),
+            cmap_inferno_id: cmap_inferno.id().clone(),
+            cmap_plasma_id: cmap_plasma.id().clone(),
             op_hdr_id: op_hdr.id().clone(),
             op_wiggle_id: op_wiggle.id().clone(),
             op_color_id: op_color.id().clone(),
@@ -267,6 +289,77 @@ fn paint_link_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
     painter.rect_stroke(right_box, 2.0, stroke);
 }
 
+fn paint_colorbar_icon(painter: &egui::Painter, rect: Rect, color: Color32, active: bool) {
+    let bar = Rect::from_min_max(
+        Pos2::new(rect.left() + 5.0, rect.top() + 3.5),
+        Pos2::new(rect.left() + 10.5, rect.bottom() - 3.5),
+    );
+    let band_colors = if active {
+        [
+            Color32::from_rgb(255, 110, 90),
+            Color32::from_rgb(245, 245, 245),
+            Color32::from_rgb(100, 175, 255),
+        ]
+    } else {
+        [
+            Color32::from_rgb(210, 75, 65),
+            Color32::from_rgb(215, 215, 220),
+            Color32::from_rgb(65, 125, 210),
+        ]
+    };
+    let h = bar.height() / 3.0;
+    for (idx, c) in band_colors.iter().enumerate() {
+        let r = Rect::from_min_max(
+            Pos2::new(bar.left(), bar.top() + idx as f32 * h),
+            Pos2::new(bar.right(), bar.top() + (idx + 1) as f32 * h),
+        );
+        painter.rect_filled(r, 0.0, *c);
+    }
+    painter.rect_stroke(bar, 0.5, Stroke::new(1.0_f32, color));
+    let tick_s = Stroke::new(1.2_f32, color);
+    for t in [0.15_f32, 0.5_f32, 0.85_f32] {
+        let y = bar.top() + bar.height() * t;
+        painter.line_segment([Pos2::new(bar.right() + 1.5, y), Pos2::new(bar.right() + 5.0, y)], tick_s);
+    }
+}
+
+fn paint_timelines_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let r = rect.shrink2(Vec2::splat(4.0));
+    let stroke = Stroke::new(1.25_f32, color);
+    let x_axis = r.left() + 2.0;
+    painter.line_segment([Pos2::new(x_axis, r.top()), Pos2::new(x_axis, r.bottom())], stroke);
+    for f in [0.2_f32, 0.5_f32, 0.8_f32] {
+        let y = r.top() + r.height() * f;
+        painter.line_segment([Pos2::new(x_axis, y), Pos2::new(r.right() - 1.0, y)], stroke);
+    }
+}
+
+fn paint_header_plot_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let r = rect.shrink2(Vec2::splat(4.0));
+    let base_y = r.bottom() - 1.5;
+    painter.line_segment(
+        [Pos2::new(r.left(), base_y), Pos2::new(r.right(), base_y)],
+        Stroke::new(1.0_f32, color),
+    );
+    let pts = vec![
+        Pos2::new(r.left(), base_y - 1.0),
+        Pos2::new(r.left() + r.width() * 0.25, r.top() + r.height() * 0.55),
+        Pos2::new(r.left() + r.width() * 0.50, r.top() + 1.5),
+        Pos2::new(r.left() + r.width() * 0.75, r.top() + r.height() * 0.45),
+        Pos2::new(r.right(), base_y - 2.0),
+    ];
+    painter.add(egui::Shape::line(pts, Stroke::new(1.35_f32, color)));
+}
+
+fn paint_check_badge(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let s = Stroke::new(1.3_f32, color);
+    let p0 = Pos2::new(rect.right() - 6.5, rect.top() + 3.5);
+    let p1 = Pos2::new(rect.right() - 4.8, rect.top() + 5.2);
+    let p2 = Pos2::new(rect.right() - 2.2, rect.top() + 2.2);
+    painter.line_segment([p0, p1], s);
+    painter.line_segment([p1, p2], s);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum WorkspaceMode {
     Workspace(usize),
@@ -299,7 +392,8 @@ struct WindowObject {
     vol_idx: usize,
     visible: bool,
     gain: f32,
-    custom_clip: bool,
+    clip_mode: ClipMode,
+    clip_percentile: f32,
     clip_min: f32,
     clip_max: f32,
     agc_enabled: bool,
@@ -308,6 +402,7 @@ struct WindowObject {
     show_color: bool,
     show_wiggle: bool,
     reversed_polarity: bool,
+    unit: PhysicalUnit,
 }
 
 struct ViewportWindow {
@@ -325,6 +420,8 @@ struct ViewportWindow {
     cmap: Colormap,
     state_2d: Seismic2DState,
     state_3d: Cube3DState,
+    cached_slice: Option<Slice2D>,
+    cached_slice_key: u64,
 }
 
 impl ViewportWindow {
@@ -344,6 +441,8 @@ impl ViewportWindow {
             cmap: Colormap::RedWhiteBlue,
             state_2d: Seismic2DState::default(),
             state_3d: Cube3DState::default(),
+            cached_slice: None,
+            cached_slice_key: 0,
         }
     }
 
@@ -361,7 +460,8 @@ impl ViewportWindow {
                 vol_idx,
                 visible: true,
                 gain: 1.0,
-                custom_clip: false,
+                clip_mode: ClipMode::SymmetricPercentile,
+                clip_percentile: 99.0,
                 clip_min: -1.0,
                 clip_max: 1.0,
                 agc_enabled: false,
@@ -370,6 +470,7 @@ impl ViewportWindow {
                 show_color: true,
                 show_wiggle: false,
                 reversed_polarity: false,
+                unit: PhysicalUnit::Amplitude,
             });
             self.state_2d.invalidate_texture();
         }
@@ -421,6 +522,7 @@ impl WorkspaceTab {
 struct GViewerApp {
     raw_volumes: Vec<SeismicVolume>,
     proc_volumes: Vec<SeismicVolume>,
+    data_gen: u64,
     selected_proj_vol: Option<usize>,
     mode: WorkspaceMode,
     active_workspace: usize,
@@ -495,6 +597,7 @@ impl GViewerApp {
         let mut app = Self {
             raw_volumes: Vec::new(),
             proc_volumes: Vec::new(),
+            data_gen: 0,
             selected_proj_vol: None,
             mode: WorkspaceMode::Workspace(0),
             active_workspace: 0,
@@ -575,7 +678,9 @@ impl GViewerApp {
                                 file_name: v.name.clone(),
                                 visible: it.visible,
                                 gain: it.gain,
-                                custom_clip: it.custom_clip,
+                                custom_clip: it.clip_mode == ClipMode::Manual,
+                                clip_mode: it.clip_mode,
+                                clip_percentile: it.clip_percentile,
                                 clip_min: it.clip_min,
                                 clip_max: it.clip_max,
                                 agc_enabled: it.agc_enabled,
@@ -584,6 +689,7 @@ impl GViewerApp {
                                 show_color: it.show_color,
                                 show_wiggle: it.show_wiggle,
                                 reversed_polarity: it.reversed_polarity,
+                                unit: it.unit,
                             })
                         })
                         .collect();
@@ -600,6 +706,7 @@ impl GViewerApp {
                         zoom_x: win.state_2d.zoom_x,
                         zoom_y: win.state_2d.zoom_y,
                         true_aspect_ratio: win.state_2d.true_aspect_ratio,
+                        show_colorbar: win.state_2d.show_colorbar,
                         cmap: win.cmap,
                         show_wiggle: win.state_2d.show_wiggle,
                         show_color: win.state_2d.show_color,
@@ -659,6 +766,7 @@ impl GViewerApp {
                 win.state_2d.zoom_x = swin.zoom_x;
                 win.state_2d.zoom_y = swin.zoom_y;
                 win.state_2d.true_aspect_ratio = swin.true_aspect_ratio;
+                win.state_2d.show_colorbar = swin.show_colorbar;
                 win.cmap = swin.cmap;
                 win.state_2d.show_wiggle = swin.show_wiggle;
                 win.state_2d.show_color = swin.show_color;
@@ -673,7 +781,8 @@ impl GViewerApp {
                             vol_idx: vidx,
                             visible: sobj.visible,
                             gain: sobj.gain,
-                            custom_clip: sobj.custom_clip,
+                            clip_mode: sobj.clip_mode,
+                            clip_percentile: sobj.clip_percentile,
                             clip_min: sobj.clip_min,
                             clip_max: sobj.clip_max,
                             agc_enabled: sobj.agc_enabled,
@@ -682,6 +791,7 @@ impl GViewerApp {
                             show_color: sobj.show_color,
                             show_wiggle: sobj.show_wiggle,
                             reversed_polarity: sobj.reversed_polarity,
+                            unit: sobj.unit,
                         });
                     }
                 }
@@ -720,6 +830,7 @@ impl GViewerApp {
                 self.resample_dt = vol.dt_ms;
                 self.raw_volumes.push(vol.clone());
                 self.proc_volumes.push(vol);
+                self.data_gen = self.data_gen.wrapping_add(1);
                 let new_idx = self.proc_volumes.len() - 1;
                 let mid_il = self.proc_volumes[new_idx].nx / 2;
                 let mid_xl = self.proc_volumes[new_idx].ny / 2;
@@ -795,6 +906,7 @@ impl GViewerApp {
         }
         self.raw_volumes.remove(idx);
         self.proc_volumes.remove(idx);
+        self.data_gen = self.data_gen.wrapping_add(1);
         if let Some(sel) = self.selected_proj_vol {
             if sel == idx {
                 self.selected_proj_vol = None;
@@ -889,6 +1001,7 @@ impl GViewerApp {
         out.recompute_stats();
         self.raw_volumes.push(out.clone());
         self.proc_volumes.push(out);
+        self.data_gen = self.data_gen.wrapping_add(1);
         let new_idx = self.proc_volumes.len() - 1;
         let wid = self.active_win_id;
         if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
@@ -910,8 +1023,10 @@ impl GViewerApp {
             }
             self.proc_volumes[idx] = proc;
         }
+        self.data_gen = self.data_gen.wrapping_add(1);
         for ws in &mut self.workspaces {
             for w in &mut ws.windows {
+                w.cached_slice = None;
                 w.state_2d.invalidate_texture();
             }
         }
@@ -1486,9 +1601,10 @@ impl GViewerApp {
         ui: &mut egui::Ui,
         win: &mut ViewportWindow,
         proc_volumes: &[SeismicVolume],
+        data_gen: u64,
         active_win_id: &mut usize,
         _cmap: Colormap,
-        clip_pct: f32,
+        _clip_pct: f32,
         pal: ThemePalette,
         can_close: bool,
         close_requested: &mut bool,
@@ -1544,29 +1660,73 @@ impl GViewerApp {
             );
         }
 
+        let sub_btn_r = Rect::from_min_size(Pos2::new(hdr_r.left() + 4.0, hdr_r.top() + 3.0), Vec2::new(24.0, 20.0));
+        let sub_resp = ui.interact(sub_btn_r, ui.id().with(("obj_icon_btn", win.id)), egui::Sense::click());
+        let sub_bg = if win.show_subpanel {
+            pal.active_bg
+        } else if sub_resp.hovered() {
+            pal.btn_bg
+        } else {
+            Color32::TRANSPARENT
+        };
+        let sub_fg = if win.show_subpanel { pal.active_fg } else { pal.text_primary };
+        ui.painter().rect_filled(sub_btn_r, 3.0, sub_bg);
+        paint_objects_icon(ui.painter(), sub_btn_r, sub_fg);
+        if sub_resp.on_hover_text("Toggle Window Objects").clicked() {
+            win.show_subpanel = !win.show_subpanel;
+        }
+
         let active_name = win
             .first_visible_vol()
             .and_then(|vi| proc_volumes.get(vi))
             .map(|v| v.name.as_str())
             .unwrap_or("Empty");
 
-        ui.painter().text(
-            hdr_r.left_center() + Vec2::new(8.0, 0.0),
+        let ctrl_right = hdr_r.right() - if can_close { 28.0 } else { 6.0 };
+        let mut slice_changed = false;
+        let mut stretch_changed = false;
+        let ctrl_left = (hdr_r.left() + 164.0).min(ctrl_right - 60.0);
+
+        let title_clip = Rect::from_min_max(
+            Pos2::new(hdr_r.left() + 30.0, hdr_r.top()),
+            Pos2::new((ctrl_left - 4.0).max(hdr_r.left() + 30.0), hdr_r.bottom()),
+        );
+        ui.painter().with_clip_rect(title_clip).text(
+            hdr_r.left_center() + Vec2::new(32.0, 0.0),
             egui::Align2::LEFT_CENTER,
             format!("№{} — {active_name}", win.id),
             FontId::proportional(11.5),
             pal.text_primary,
         );
 
-        let obj_btn_x = hdr_r.right() - if can_close { 52.0 } else { 30.0 };
-        let mut slice_changed = false;
-        let mut stretch_changed = false;
-        let ctrl_left = (hdr_r.left() + 140.0).min(obj_btn_x - 60.0);
-        if obj_btn_x - ctrl_left > 80.0 {
+        if ctrl_right - ctrl_left > 80.0 {
             let ctrl_rect = Rect::from_min_max(
                 Pos2::new(ctrl_left, hdr_r.top() + 2.0),
-                Pos2::new(obj_btn_x - 6.0, hdr_r.bottom() - 2.0),
+                Pos2::new(ctrl_right, hdr_r.bottom() - 2.0),
             );
+            let avail_w = ctrl_rect.width();
+            let show_stretch = !win.render_3d && avail_w > 360.0;
+            let op_widths = [28.0_f32, 22.0_f32, 22.0_f32, 22.0_f32];
+            let base_fixed = 60.0_f32;
+            let slice_w = 205.0_f32;
+            let stretch_w = if show_stretch { 185.0_f32 } else { 0.0_f32 };
+            let ops_budget = (avail_w - base_fixed - slice_w - stretch_w).max(0.0);
+            let inline_count = if ops_budget >= 112.0 {
+                4usize
+            } else {
+                let mut rem = (ops_budget - 28.0).max(0.0);
+                let mut cnt = 0usize;
+                for &w in &op_widths[..3] {
+                    if rem >= w + 4.0 {
+                        rem -= w + 4.0;
+                        cnt += 1;
+                    } else {
+                        break;
+                    }
+                }
+                cnt
+            };
+
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(ctrl_rect), |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
@@ -1606,34 +1766,127 @@ impl GViewerApp {
                         win.render_3d = !win.render_3d;
                     }
 
-                    if !win.render_3d && ctrl_rect.width() > 360.0 {
+                    // Operations controls (compact inline icons + overflow dropdown when tight)
+                    if inline_count < 4 {
+                        let any_hidden_active = (inline_count..4).any(|idx| match idx {
+                            0 => win.state_2d.true_aspect_ratio,
+                            1 => win.state_2d.show_colorbar,
+                            2 => win.state_2d.show_timelines,
+                            3 => win.state_2d.show_header_plot,
+                            _ => false,
+                        });
+                        let menu_lbl = if inline_count == 0 { "Ops ▾" } else { "▾" };
+                        let menu_text = RichText::new(menu_lbl).size(10.0).strong().color(if any_hidden_active {
+                            Color32::from_rgb(0, 100, 190)
+                        } else {
+                            pal.text_primary
+                        });
+                        let mb = ui.menu_button(menu_text, |ui| {
+                            ui.set_min_width(145.0);
+                            for idx in inline_count..4 {
+                                match idx {
+                                    0 => {
+                                        if ui
+                                            .checkbox(&mut win.state_2d.true_aspect_ratio, "True Aspect (1:1)")
+                                            .on_hover_text("Preserve 1:1 aspect ratio")
+                                            .changed()
+                                        {
+                                            if win.state_2d.true_aspect_ratio {
+                                                win.state_2d.zoom_y = win.state_2d.zoom_x;
+                                            }
+                                            win.state_2d.invalidate_texture();
+                                            stretch_changed = true;
+                                        }
+                                    }
+                                    1 => {
+                                        if ui.checkbox(&mut win.state_2d.show_colorbar, "Colorbar").changed() {
+                                            win.state_2d.invalidate_texture();
+                                        }
+                                    }
+                                    2 => {
+                                        if ui.checkbox(&mut win.state_2d.show_timelines, "Timelines").changed() {
+                                            win.state_2d.invalidate_texture();
+                                        }
+                                    }
+                                    3 => {
+                                        if ui.checkbox(&mut win.state_2d.show_header_plot, "Header Plot").changed() {
+                                            win.state_2d.invalidate_texture();
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        });
+                        mb.response.on_hover_text("View operations (1:1, Colorbar, Timelines, Header Plot)");
+                    }
+
+                    for op_idx in (0..inline_count).rev() {
+                        let w = op_widths[op_idx];
+                        let active = match op_idx {
+                            0 => win.state_2d.true_aspect_ratio,
+                            1 => win.state_2d.show_colorbar,
+                            2 => win.state_2d.show_timelines,
+                            3 => win.state_2d.show_header_plot,
+                            _ => false,
+                        };
+                        let (btn_r, btn_resp) = ui.allocate_exact_size(Vec2::new(w, 20.0), egui::Sense::click());
+                        let bg = if active {
+                            Color32::from_rgb(0, 100, 190)
+                        } else if btn_resp.hovered() {
+                            pal.active_bg
+                        } else {
+                            pal.btn_bg
+                        };
+                        let fg = if active { Color32::WHITE } else { pal.text_primary };
+                        ui.painter().rect_filled(btn_r, 3.0, bg);
+                        match op_idx {
+                            0 => {
+                                ui.painter().text(
+                                    btn_r.center() - Vec2::new(if active { 2.0 } else { 0.0 }, 0.0),
+                                    egui::Align2::CENTER_CENTER,
+                                    "1:1",
+                                    FontId::proportional(10.0),
+                                    fg,
+                                );
+                            }
+                            1 => paint_colorbar_icon(ui.painter(), btn_r, fg, active),
+                            2 => paint_timelines_icon(ui.painter(), btn_r, fg),
+                            3 => paint_header_plot_icon(ui.painter(), btn_r, fg),
+                            _ => {}
+                        }
+                        if active {
+                            paint_check_badge(ui.painter(), btn_r, fg);
+                        }
+                        let tip = match op_idx {
+                            0 => "True Aspect (1:1) [✓]",
+                            1 => "Show Colorbar",
+                            2 => "Show Timelines",
+                            3 => "Show Header Plot",
+                            _ => "",
+                        };
+                        if btn_resp.on_hover_text(tip).clicked() {
+                            match op_idx {
+                                0 => {
+                                    win.state_2d.true_aspect_ratio = !win.state_2d.true_aspect_ratio;
+                                    if win.state_2d.true_aspect_ratio {
+                                        win.state_2d.zoom_y = win.state_2d.zoom_x;
+                                    }
+                                    stretch_changed = true;
+                                }
+                                1 => win.state_2d.show_colorbar = !win.state_2d.show_colorbar,
+                                2 => win.state_2d.show_timelines = !win.state_2d.show_timelines,
+                                3 => win.state_2d.show_header_plot = !win.state_2d.show_header_plot,
+                                _ => {}
+                            }
+                            win.state_2d.invalidate_texture();
+                        }
+                    }
+
+                    if show_stretch {
                         if ui.small_button("Reset").on_hover_text("Reset 2D stretch & pan").clicked() {
                             win.state_2d.zoom_x = 1.0;
                             win.state_2d.zoom_y = 1.0;
                             win.state_2d.pan = Vec2::ZERO;
-                            stretch_changed = true;
-                        }
-                        let ar_btn = egui::Button::new(
-                            RichText::new("1:1")
-                                .strong()
-                                .size(10.0)
-                                .color(if win.state_2d.true_aspect_ratio { Color32::WHITE } else { pal.text_primary }),
-                        )
-                        .fill(if win.state_2d.true_aspect_ratio {
-                            Color32::from_rgb(0, 100, 190)
-                        } else {
-                            pal.btn_bg
-                        })
-                        .small();
-                        if ui
-                            .add(ar_btn)
-                            .on_hover_text("True Aspect Ratio (1:1)")
-                            .clicked()
-                        {
-                            win.state_2d.true_aspect_ratio = !win.state_2d.true_aspect_ratio;
-                            if win.state_2d.true_aspect_ratio {
-                                win.state_2d.zoom_y = win.state_2d.zoom_x;
-                            }
                             stretch_changed = true;
                         }
                         if ui
@@ -1658,26 +1911,6 @@ impl GViewerApp {
                             stretch_changed = true;
                         }
                         ui.label(RichText::new("W:").size(10.0).color(Color32::from_rgb(80, 90, 105)));
-                    } else if win.render_3d && ctrl_rect.width() > 360.0 {
-                        let ar_btn = egui::Button::new(
-                            RichText::new("1:1")
-                                .strong()
-                                .size(10.0)
-                                .color(if win.state_2d.true_aspect_ratio { Color32::WHITE } else { pal.text_primary }),
-                        )
-                        .fill(if win.state_2d.true_aspect_ratio {
-                            Color32::from_rgb(0, 100, 190)
-                        } else {
-                            pal.btn_bg
-                        })
-                        .small();
-                        if ui
-                            .add(ar_btn)
-                            .on_hover_text("True Aspect Ratio (1:1) 3D bounding box")
-                            .clicked()
-                        {
-                            win.state_2d.true_aspect_ratio = !win.state_2d.true_aspect_ratio;
-                        }
                     }
 
                     // Per-window slice controls
@@ -1739,21 +1972,6 @@ impl GViewerApp {
             *link_slice_src = Some((win.slice_axis, win.inline_idx, win.xline_idx, win.time_idx, win.slice_step, win.state_3d.clone()));
         }
 
-        let sub_btn_r = Rect::from_min_size(Pos2::new(obj_btn_x, hdr_r.top() + 3.0), Vec2::new(24.0, 20.0));
-        let sub_resp = ui.interact(sub_btn_r, ui.id().with(("obj_icon_btn", win.id)), egui::Sense::click());
-        let sub_bg = if win.show_subpanel {
-            pal.active_bg
-        } else if sub_resp.hovered() {
-            pal.btn_bg
-        } else {
-            Color32::TRANSPARENT
-        };
-        let sub_fg = if win.show_subpanel { pal.active_fg } else { pal.text_primary };
-        ui.painter().rect_filled(sub_btn_r, 3.0, sub_bg);
-        paint_objects_icon(ui.painter(), sub_btn_r, sub_fg);
-        if sub_resp.on_hover_text("Toggle Window Objects").clicked() {
-            win.show_subpanel = !win.show_subpanel;
-        }
         if can_close {
             let close_r = Rect::from_min_size(Pos2::new(hdr_r.right() - 24.0, hdr_r.top() + 3.0), Vec2::new(20.0, 20.0));
             if ui.put(close_r, egui::Button::new("×").small()).clicked() {
@@ -1829,26 +2047,61 @@ impl GViewerApp {
                                         }
                                     });
                                     ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 3.0;
+                                        ui.label(RichText::new("Clip").size(10.0).color(Color32::GRAY));
+                                        egui::ComboBox::from_id_salt(("obj_clip_mode", win.id, vi))
+                                            .selected_text(item.clip_mode.label())
+                                            .width(76.0)
+                                            .show_ui(ui, |ui| {
+                                                for m in ClipMode::ALL {
+                                                    if ui.selectable_value(&mut item.clip_mode, m, m.label()).changed() {
+                                                        if m == ClipMode::Manual && item.clip_min >= item.clip_max {
+                                                            item.clip_min = v.min_amp;
+                                                            item.clip_max = v.max_amp;
+                                                        }
+                                                        obj_changed = true;
+                                                    }
+                                                }
+                                            });
+                                    });
+                                    if item.clip_mode != ClipMode::Manual {
+                                        if ui
+                                            .add(
+                                                egui::Slider::new(&mut item.clip_percentile, 50.0..=100.0)
+                                                    .step_by(0.1)
+                                                    .suffix("%"),
+                                            )
+                                            .on_hover_text("Percentile clip (suppresses FWI/RTM singularities)")
+                                            .changed()
+                                        {
+                                            obj_changed = true;
+                                        }
+                                    }
+                                    ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 2.0;
                                         ui.label(RichText::new("Min").size(10.0).color(Color32::GRAY));
                                         if ui.add(egui::DragValue::new(&mut item.clip_min).speed(0.05)).changed() {
-                                            if !item.custom_clip {
+                                            if item.clip_mode != ClipMode::Manual {
                                                 item.clip_max = v.max_amp;
                                             }
-                                            item.custom_clip = true;
+                                            item.clip_mode = ClipMode::Manual;
                                             obj_changed = true;
                                         }
                                         ui.label(RichText::new("Max").size(10.0).color(Color32::GRAY));
                                         if ui.add(egui::DragValue::new(&mut item.clip_max).speed(0.05)).changed() {
-                                            if !item.custom_clip {
+                                            if item.clip_mode != ClipMode::Manual {
                                                 item.clip_min = v.min_amp;
                                             }
-                                            item.custom_clip = true;
+                                            item.clip_mode = ClipMode::Manual;
                                             obj_changed = true;
                                         }
                                     });
-                                    if item.custom_clip && ui.small_button("Auto range").clicked() {
-                                        item.custom_clip = false;
+                                    if item.clip_mode == ClipMode::Manual && ui.small_button("Auto %").clicked() {
+                                        item.clip_mode = if item.cmap.is_sequential() || v.min_amp >= 0.0 {
+                                            ClipMode::AsymmetricPercentile
+                                        } else {
+                                            ClipMode::SymmetricPercentile
+                                        };
                                         item.clip_min = v.min_amp;
                                         item.clip_max = v.max_amp;
                                         obj_changed = true;
@@ -1887,46 +2140,38 @@ impl GViewerApp {
                                         .selected_text(item.cmap.label())
                                         .width(126.0)
                                         .show_ui(ui, |ui| {
-                                            for cm in [
-                                                Colormap::RedWhiteBlue,
-                                                Colormap::BlueWhiteRed,
-                                                Colormap::Grayscale,
-                                                Colormap::SeismicClassic,
-                                            ] {
+                                            for cm in Colormap::ALL {
                                                 if ui.selectable_value(&mut item.cmap, cm, cm.label()).changed() {
+                                                    if cm.is_sequential()
+                                                        && v.min_amp >= 0.0
+                                                        && item.clip_mode == ClipMode::SymmetricPercentile
+                                                    {
+                                                        item.clip_mode = ClipMode::AsymmetricPercentile;
+                                                    }
                                                     obj_changed = true;
                                                 }
                                             }
                                         });
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 3.0;
+                                        ui.label(RichText::new("Unit").size(10.0).color(Color32::GRAY));
+                                        egui::ComboBox::from_id_salt(("obj_unit_combo", win.id, vi))
+                                            .selected_text(item.unit.label())
+                                            .width(92.0)
+                                            .show_ui(ui, |ui| {
+                                                for u in PhysicalUnit::ALL {
+                                                    if ui.selectable_value(&mut item.unit, u, u.label()).changed() {
+                                                        obj_changed = true;
+                                                    }
+                                                }
+                                            });
+                                    });
                                 });
                                 if obj_changed {
                                     win.state_2d.invalidate_texture();
                                 }
                                 ui.add_space(2.0);
                             }
-                        }
-                        ui.add_space(4.0);
-                        ui.label(RichText::new("Operations").strong().size(11.0).color(pal.text_primary));
-                        ui.separator();
-                        let mut op_changed = false;
-                        if ui
-                            .checkbox(&mut win.state_2d.true_aspect_ratio, "True Aspect (1:1)")
-                            .on_hover_text("Preserve 1:1 aspect ratio")
-                            .changed()
-                        {
-                            if win.state_2d.true_aspect_ratio {
-                                win.state_2d.zoom_y = win.state_2d.zoom_x;
-                            }
-                            op_changed = true;
-                        }
-                        if ui.checkbox(&mut win.state_2d.show_timelines, "Timelines").changed() {
-                            op_changed = true;
-                        }
-                        if ui.checkbox(&mut win.state_2d.show_header_plot, "Header Plot").changed() {
-                            op_changed = true;
-                        }
-                        if op_changed {
-                            win.state_2d.invalidate_texture();
                         }
                         if win.render_3d || has_3d_vol {
                             ui.add_space(6.0);
@@ -2021,7 +2266,6 @@ impl GViewerApp {
         if let Some(w_item) = win.first_visible_item().cloned() {
             let vol_idx = w_item.vol_idx;
             if let Some(vol) = proc_volumes.get(vol_idx) {
-                let clip_val = vol.max_amp.abs().max(vol.min_amp.abs()).max(1e-6) * clip_pct;
                 if !win.render_3d {
                         let slice_idx = match win.slice_axis {
                             SliceAxis::Inline => win.inline_idx,
@@ -2029,55 +2273,75 @@ impl GViewerApp {
                             SliceAxis::TimeSlice => win.time_idx,
                             SliceAxis::ArbitraryCut => 0,
                         };
-                        let mut slice = vol.extract_slice(
-                            win.slice_axis,
-                            slice_idx,
-                            win.state_3d.cut_az_deg,
-                            win.state_3d.cut_dip_deg,
-                            win.state_3d.cut_offset,
-                        );
-                        if w_item.agc_enabled && slice.rows > 2 {
-                            let hw = ((w_item.agc_win_ms / 2.0) / slice.row_step_ms.max(0.1)).round().max(2.0) as usize;
-                            for tr in slice.data.chunks_exact_mut(slice.rows) {
-                                apply_rms_agc(tr, hw);
+                        let mut slice_hasher = DefaultHasher::new();
+                        data_gen.hash(&mut slice_hasher);
+                        vol_idx.hash(&mut slice_hasher);
+                        (win.slice_axis as u8).hash(&mut slice_hasher);
+                        slice_idx.hash(&mut slice_hasher);
+                        win.state_3d.cut_az_deg.to_bits().hash(&mut slice_hasher);
+                        win.state_3d.cut_dip_deg.to_bits().hash(&mut slice_hasher);
+                        win.state_3d.cut_offset.to_bits().hash(&mut slice_hasher);
+                        w_item.agc_enabled.hash(&mut slice_hasher);
+                        w_item.agc_win_ms.to_bits().hash(&mut slice_hasher);
+                        let slice_key = slice_hasher.finish();
+
+                        if win.cached_slice.is_none() || win.cached_slice_key != slice_key {
+                            let mut slice = vol.extract_slice(
+                                win.slice_axis,
+                                slice_idx,
+                                win.state_3d.cut_az_deg,
+                                win.state_3d.cut_dip_deg,
+                                win.state_3d.cut_offset,
+                            );
+                            if w_item.agc_enabled && slice.rows > 2 {
+                                let hw = ((w_item.agc_win_ms / 2.0) / slice.row_step_ms.max(0.1)).round().max(2.0) as usize;
+                                for tr in slice.data.chunks_exact_mut(slice.rows) {
+                                    apply_rms_agc(tr, hw);
+                                }
                             }
+                            win.cached_slice = Some(slice);
+                            win.cached_slice_key = slice_key;
                         }
+
                         let active_cmap = w_item.cmap;
-                        let tex_key = ((vol_idx as u64) << 48)
-                            ^ ((win.slice_axis as u64) << 40)
-                            ^ ((slice_idx as u64) << 24)
-                            ^ ((active_cmap as u64) << 16)
-                            ^ ((w_item.show_color as u64) << 15)
-                            ^ ((w_item.show_wiggle as u64) << 14)
-                            ^ ((w_item.reversed_polarity as u64) << 13)
-                            ^ ((w_item.gain.to_bits() as u64) << 4)
-                            ^ ((w_item.custom_clip as u64) << 3)
-                            ^ ((w_item.agc_enabled as u64) << 2)
-                            ^ (w_item.agc_win_ms.to_bits() as u64).rotate_left(7)
-                            ^ (w_item.clip_min.to_bits() as u64).rotate_left(13)
-                            ^ (w_item.clip_max.to_bits() as u64).rotate_left(29);
+                        let mut tex_hasher = DefaultHasher::new();
+                        slice_key.hash(&mut tex_hasher);
+                        (active_cmap as u8).hash(&mut tex_hasher);
+                        w_item.show_color.hash(&mut tex_hasher);
+                        w_item.show_wiggle.hash(&mut tex_hasher);
+                        w_item.reversed_polarity.hash(&mut tex_hasher);
+                        (w_item.clip_mode as u8).hash(&mut tex_hasher);
+                        (w_item.unit as u8).hash(&mut tex_hasher);
+                        w_item.gain.to_bits().hash(&mut tex_hasher);
+                        w_item.clip_percentile.to_bits().hash(&mut tex_hasher);
+                        w_item.clip_min.to_bits().hash(&mut tex_hasher);
+                        w_item.clip_max.to_bits().hash(&mut tex_hasher);
+                        let tex_key = tex_hasher.finish();
+
+                        let slice_ref = win.cached_slice.as_ref().expect("cached slice populated");
                         let changed = render_seismic_2d(
                             ui,
                             win.id,
                             canvas_r,
-                            &slice,
+                            slice_ref,
                             &mut win.state_2d,
                             active_cmap,
                             w_item.show_color,
                             w_item.show_wiggle,
                             w_item.reversed_polarity,
                             w_item.gain,
-                            w_item.custom_clip,
+                            w_item.clip_mode,
+                            w_item.clip_percentile,
                             w_item.clip_min,
                             w_item.clip_max,
-                            clip_val,
+                            w_item.unit,
                             tex_key,
                         );
                         if changed && win.linked {
                             *sync_2d_src = Some((win.state_2d.zoom_x, win.state_2d.zoom_y, win.state_2d.pan));
                         }
                         if win.state_2d.selected_col.is_some() {
-                            trace_windows.push((win.id, vol.name.clone(), slice));
+                            trace_windows.push((win.id, vol.name.clone(), slice_ref.clone()));
                         }
                 } else {
                         let changed = render_cube_3d(
@@ -2094,10 +2358,10 @@ impl GViewerApp {
                             w_item.reversed_polarity,
                             win.state_2d.true_aspect_ratio,
                             w_item.gain,
-                            w_item.custom_clip,
+                            w_item.clip_mode,
+                            w_item.clip_percentile,
                             w_item.clip_min,
                             w_item.clip_max,
-                            clip_val,
                         );
                         if changed && win.linked {
                             *sync_3d_src = Some((
@@ -2110,6 +2374,7 @@ impl GViewerApp {
                 }
             }
         } else {
+            win.cached_slice = None;
             let p = ui.painter_at(canvas_r);
             p.rect_filled(canvas_r, 0.0, pal.canvas_bg);
             p.text(
@@ -2252,6 +2517,46 @@ impl eframe::App for GViewerApp {
                     if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
                         if let Some(item) = w.items.iter_mut().find(|it| it.visible) {
                             item.cmap = Colormap::SeismicClassic;
+                            w.state_2d.invalidate_texture();
+                        }
+                    }
+                } else if ev.id == self.mac_menu.cmap_turbo_id {
+                    let wid = self.active_win_id;
+                    if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
+                        if let Some(item) = w.items.iter_mut().find(|it| it.visible) {
+                            item.cmap = Colormap::Turbo;
+                            w.state_2d.invalidate_texture();
+                        }
+                    }
+                } else if ev.id == self.mac_menu.cmap_jet_id {
+                    let wid = self.active_win_id;
+                    if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
+                        if let Some(item) = w.items.iter_mut().find(|it| it.visible) {
+                            item.cmap = Colormap::Jet;
+                            w.state_2d.invalidate_texture();
+                        }
+                    }
+                } else if ev.id == self.mac_menu.cmap_viridis_id {
+                    let wid = self.active_win_id;
+                    if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
+                        if let Some(item) = w.items.iter_mut().find(|it| it.visible) {
+                            item.cmap = Colormap::Viridis;
+                            w.state_2d.invalidate_texture();
+                        }
+                    }
+                } else if ev.id == self.mac_menu.cmap_inferno_id {
+                    let wid = self.active_win_id;
+                    if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
+                        if let Some(item) = w.items.iter_mut().find(|it| it.visible) {
+                            item.cmap = Colormap::Inferno;
+                            w.state_2d.invalidate_texture();
+                        }
+                    }
+                } else if ev.id == self.mac_menu.cmap_plasma_id {
+                    let wid = self.active_win_id;
+                    if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
+                        if let Some(item) = w.items.iter_mut().find(|it| it.visible) {
+                            item.cmap = Colormap::Plasma;
                             w.state_2d.invalidate_texture();
                         }
                     }
@@ -2772,6 +3077,7 @@ impl eframe::App for GViewerApp {
                                                     ui,
                                                     &mut ws.windows[wi],
                                                     &self.proc_volumes,
+                                                    self.data_gen,
                                                     &mut self.active_win_id,
                                                     self.cmap,
                                                     self.clip_pct,
