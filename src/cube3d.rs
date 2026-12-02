@@ -105,17 +105,23 @@ pub fn render_cube_3d(
     cmap: Colormap,
     reversed_polarity: bool,
     true_aspect_ratio: bool,
+    show_colorbar: bool,
+    eff_range_out: &mut (f32, f32),
     gain: f32,
     clip_mode: ClipMode,
     clip_percentile: f32,
     clip_min: f32,
     clip_max: f32,
 ) -> bool {
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, Color32::from_rgb(248, 249, 252));
+    let colorbar_w = if show_colorbar && rect.width() > 220.0 { 74.0 } else { 0.0 };
+    let cube_right = (rect.right() - colorbar_w).max(rect.left() + 80.0);
+    let cube_rect = Rect::from_min_max(rect.min, Pos2::new(cube_right, rect.bottom()));
+
+    let painter = ui.painter_at(cube_rect);
+    painter.rect_filled(cube_rect, 0.0, Color32::from_rgb(248, 249, 252));
 
     let mut view_changed = false;
-    let response = ui.interact(rect, ui.id().with(("cube3d_canvas", pane_id)), egui::Sense::click_and_drag());
+    let response = ui.interact(cube_rect, ui.id().with(("cube3d_canvas", pane_id)), egui::Sense::click_and_drag());
 
     // Mouse drag -> orbit (or middle/Cmd+drag -> pan)
     if response.dragged_by(egui::PointerButton::Primary) {
@@ -153,8 +159,8 @@ pub fn render_cube_3d(
         }
     }
 
-    let center = rect.center() + state.pan;
-    let scale = rect.width().min(rect.height()) * 0.52 * state.zoom;
+    let center = cube_rect.center() + state.pan;
+    let scale = cube_rect.width().min(cube_rect.height()) * 0.52 * state.zoom;
 
     let (hx, hy, hz) = if true_aspect_ratio {
         let lx = vol.nx.max(1) as f32;
@@ -168,6 +174,7 @@ pub fn render_cube_3d(
     let box_pt = |u: f32, v: f32, w: f32| Vec3::new((u - 0.5) * 2.0 * hx, (v - 0.5) * 2.0 * hy, (w - 0.5) * 2.0 * hz);
 
     let (lo, hi) = compute_clip_range(&vol.samples, clip_mode, clip_percentile, clip_min, clip_max);
+    *eff_range_out = (lo, hi);
 
     let mut quads: Vec<Quad> = Vec::with_capacity(7200);
     let res_u = 38usize;
@@ -406,12 +413,12 @@ pub fn render_cube_3d(
         let (p_tm, _) = project(Vec3::new(-hx + 0.02, -hy + 0.02, 0.0), state.yaw_deg, state.pitch_deg, center, scale);
         painter.text(p_il, egui::Align2::CENTER_CENTER, format!("Inline ({})", vol.nx), font.clone(), label_col);
         painter.text(p_xl, egui::Align2::CENTER_CENTER, format!("Crossline ({})", vol.ny), font.clone(), label_col);
-        painter.text(p_tm, egui::Align2::LEFT_CENTER, format!("Time ({:.0} ms)", vol.nz as f32 * vol.dt_ms), font, label_col);
+        painter.text(p_tm, egui::Align2::LEFT_CENTER, format!("Z ({:.0})", vol.nz as f32 * vol.dt_ms), font, label_col);
     }
 
     // Bottom-right status pill
     let pill_text = format!(
-        "IL: {}  XL: {}  T: {:.0} ms  |  Yaw {:.0}° Pitch {:.0}°",
+        "IL: {}  XL: {}  Z: {:.0}  |  Yaw {:.0}° Pitch {:.0}°",
         vol.inline_values.get(inline_idx).copied().unwrap_or(1),
         vol.xline_values.get(xline_idx).copied().unwrap_or(1),
         vol.t0_ms + time_idx as f32 * vol.dt_ms,
@@ -421,7 +428,7 @@ pub fn render_cube_3d(
     let pill_fg = Color32::from_rgb(55, 62, 74);
     let pill_galley = painter.layout_no_wrap(pill_text, FontId::proportional(11.0), pill_fg);
     let pill_rect = Rect::from_min_size(
-        Pos2::new(rect.right() - pill_galley.size().x - 24.0, rect.bottom() - 28.0),
+        Pos2::new(cube_rect.right() - pill_galley.size().x - 24.0, cube_rect.bottom() - 28.0),
         Vec2::new(pill_galley.size().x + 14.0, 20.0),
     );
     painter.rect(
@@ -431,5 +438,18 @@ pub fn render_cube_3d(
         Stroke::new(1.0_f32, Color32::from_rgb(214, 220, 230)),
     );
     painter.galley(pill_rect.min + Vec2::new(7.0, 3.0), pill_galley, pill_fg);
+
+    if colorbar_w > 0.0 {
+        let cb_panel = Rect::from_min_max(Pos2::new(cube_right, rect.top()), rect.max);
+        crate::seismic2d::draw_single_colorbar_panel(
+            ui,
+            cb_panel,
+            &vol.name,
+            cmap,
+            reversed_polarity,
+            (lo, hi),
+            gain,
+        );
+    }
     view_changed
 }

@@ -431,7 +431,7 @@ pub fn render_headers_view(
                         .show(ui, |ui| {
                             egui::Grid::new("trace_vals_grid").striped(true).num_columns(3).show(ui, |ui| {
                                 ui.strong("Sample");
-                                ui.strong("Time (ms)");
+                                ui.strong("Z");
                                 ui.strong("Amplitude");
                                 ui.end_row();
                                 for (si, &val) in vol.samples[start..end].iter().enumerate() {

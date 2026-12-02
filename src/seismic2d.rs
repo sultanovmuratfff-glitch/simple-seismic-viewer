@@ -436,6 +436,34 @@ fn draw_wiggle_layer(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub fn draw_single_colorbar_panel(
+    ui: &mut egui::Ui,
+    panel_rect: Rect,
+    vol_name: &str,
+    cmap: Colormap,
+    reversed_polarity: bool,
+    eff_range: (f32, f32),
+    gain: f32,
+) {
+    let ct = ChartTheme::light();
+    let cp = ui.painter_at(panel_rect);
+    cp.rect_filled(panel_rect, 0.0, ct.header_bg);
+    cp.line_segment(
+        [
+            Pos2::new(panel_rect.left(), panel_rect.top()),
+            Pos2::new(panel_rect.left(), panel_rect.bottom()),
+        ],
+        Stroke::new(1.0_f32, ct.border),
+    );
+    let inner_cb = Rect::from_min_max(
+        Pos2::new(panel_rect.left(), panel_rect.top() + 4.0),
+        Pos2::new(panel_rect.right(), (panel_rect.bottom() - 4.0).max(panel_rect.top() + 40.0)),
+    );
+    let title = short_layer_title(vol_name, None);
+    draw_colorbar_segment(&cp, inner_cb, &title, cmap, reversed_polarity, eff_range, gain, 64, 5, &ct);
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_colorbar_segment(
     cp: &egui::Painter,
     seg_rect: Rect,
@@ -1312,7 +1340,7 @@ pub fn render_seismic_2d(
         let d_tr = (c1 - c0).abs();
         let d_dist = d_tr * 25.0; // nominal 25m bin spacing
         let v_app = if dt.abs() > 0.1 { (d_dist / (dt.abs() / 1000.0)).round() } else { 0.0 };
-        let label = format!("ΔT: {:.1} ms  |  ΔTrc: {:.1}  |  V_app: {:.0} m/s", dt, d_tr, v_app);
+        let label = format!("ΔZ: {:.1}  |  ΔTrc: {:.1}  |  V_app: {:.0} m/s", dt, d_tr, v_app);
         let mid = Pos2::new(0.5 * (p0.x + p1.x), 0.5 * (p0.y + p1.y) - 14.0);
         let g = plot_painter.layout_no_wrap(label, FontId::proportional(11.0), Color32::from_rgb(35, 40, 50));
         let bg = Rect::from_center_size(mid, g.size() + Vec2::new(10.0, 6.0));
@@ -1392,12 +1420,12 @@ pub fn render_seismic_2d(
                         ui.label(egui::RichText::new(hdr_info).size(10.5).monospace());
                     }
                     if let Some(vb) = amp_b_readout {
-                        ui.label(egui::RichText::new(format!("T: {:.2} ms  [{}]", time_readout, r)).size(11.0).monospace());
+                        ui.label(egui::RichText::new(format!("Z: {:.2}  [{}]", time_readout, r)).size(11.0).monospace());
                         ui.label(egui::RichText::new(format!("A ({}): {:.6}", base.name, amp_readout)).size(11.0).monospace());
                         ui.label(egui::RichText::new(format!("B ({}): {:.6}", layers[1].name, vb)).size(11.0).monospace());
                     } else {
                         ui.label(egui::RichText::new(format!(
-                            "T: {:.2} ms  [{}]   Amp: {:.6}",
+                            "Z: {:.2}  [{}]   Amp: {:.6}",
                             time_readout, r, amp_readout
                         )).size(11.0).monospace());
                     }
@@ -1410,7 +1438,7 @@ pub fn render_seismic_2d(
                         let t_i = slice.row_start_ms + (ri as f32) * slice.row_step_ms;
                         let val_i = col_slice[ri];
                         let marker = if ri == r { ">" } else { " " };
-                        ui.label(egui::RichText::new(format!("{marker} {t_i:7.2} ms : {val_i:11.5}")).size(10.0).monospace());
+                        ui.label(egui::RichText::new(format!("{marker} {t_i:7.2} : {val_i:11.5}")).size(10.0).monospace());
                     }
                 },
             );
@@ -1434,12 +1462,12 @@ pub fn render_seismic_2d(
         if slice.is_time_slice {
             format!("A: {:.4}  |  B: {:.4}   XL: {:.0}   IL: {}", amp_readout, vb, time_readout, trc_readout)
         } else {
-            format!("A: {:.4}  |  B: {:.4}   T: {:.2}ms   Trc: {}", amp_readout, vb, time_readout, trc_readout)
+            format!("A: {:.4}  |  B: {:.4}   Z: {:.2}   Trc: {}", amp_readout, vb, time_readout, trc_readout)
         }
     } else if slice.is_time_slice {
         format!("V: {:.4}   XL: {:.0}   IL: {}", amp_readout, time_readout, trc_readout)
     } else {
-        format!("V: {:.4}   T: {:.2}ms   Trc: {}", amp_readout, time_readout, trc_readout)
+        format!("V: {:.4}   Z: {:.2}   Trc: {}", amp_readout, time_readout, trc_readout)
     };
     let pill_galley = plot_painter.layout_no_wrap(pill_text, FontId::proportional(11.0), ct.text);
     let pill_rect = Rect::from_min_size(

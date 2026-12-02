@@ -5,14 +5,16 @@ mod cube3d;
 mod dsp;
 mod segy;
 mod seismic2d;
+mod series4d;
 mod views;
 
-use config::{AppConfig, FolderConfig, SavedWindow, SavedWindowObject, SavedWorkspace};
+use config::{AppConfig, FolderConfig, SavedSeries4D, SavedWindow, SavedWindowObject, SavedWorkspace};
 use cube3d::{render_cube_3d, Cube3DState};
 use dsp::{apply_bandpass, apply_rms_agc, compute_trace_fft, BlendMode, ClipMode, Colormap};
 use eframe::egui::{self, Color32, FontId, Key, Pos2, Rect, RichText, Stroke, Vec2};
 use segy::{SeismicVolume, Slice2D, SliceAxis};
 use seismic2d::{render_seismic_2d, LayerRenderInput, Seismic2DState, Trace1DState};
+use series4d::Series4D;
 use std::collections::{hash_map::DefaultHasher, HashMap};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
@@ -44,6 +46,7 @@ struct MacMenuBar {
     op_cutaway_id: muda::MenuId,
     op_cut_plane_id: muda::MenuId,
     diff_id: muda::MenuId,
+    anim_4d_id: muda::MenuId,
     help_id: muda::MenuId,
 }
 
@@ -75,7 +78,13 @@ impl MacMenuBar {
             true,
             Some(Accelerator::new(Some(Modifiers::SUPER), Code::KeyE)),
         );
-        let _ = file_menu.append_items(&[&open_item, &open_folder_item, &save_item, &export_item]);
+        let _ = file_menu.append_items(&[
+            &open_item,
+            &open_folder_item,
+            &muda::PredefinedMenuItem::separator(),
+            &save_item,
+            &export_item,
+        ]);
 
         let view_menu = muda::Submenu::new("View", true);
         let reset_config_item = muda::MenuItem::new("Reset Saved Settings...", true, None);
@@ -93,7 +102,7 @@ impl MacMenuBar {
         let op_hdr = muda::MenuItem::new("Toggle Header Plot", true, None);
         let op_wiggle = muda::MenuItem::new("Toggle Wiggle (W)", true, None);
         let op_color = muda::MenuItem::new("Toggle Color", true, None);
-        let op_timelines = muda::MenuItem::new("Toggle Timelines", true, None);
+        let op_timelines = muda::MenuItem::new("Toggle Z-Lines", true, None);
         let op_polarity = muda::MenuItem::new("Toggle Reversed Polarity", true, None);
         let op_cube_box = muda::MenuItem::new("Toggle 3D Cube Box", true, None);
         let op_cutaway = muda::MenuItem::new("Toggle 3D Cutaway", true, None);
@@ -122,8 +131,9 @@ impl MacMenuBar {
         let _ = view_menu.append_items(&[&ops_sub, &muda::PredefinedMenuItem::separator(), &reset_config_item]);
 
         let tools_menu = muda::Submenu::new("Tools", true);
+        let anim_4d_item = muda::MenuItem::new("4D Animation...", true, None);
         let diff_item = muda::MenuItem::new("Difference / Norm...", true, None);
-        let _ = tools_menu.append_items(&[&diff_item]);
+        let _ = tools_menu.append_items(&[&anim_4d_item, &diff_item]);
 
         let help_menu = muda::Submenu::new("Help", true);
         let help_item = muda::MenuItem::new("Shortcuts & Trackpad Gestures", true, None);
@@ -157,6 +167,7 @@ impl MacMenuBar {
             op_cutaway_id: op_cutaway.id().clone(),
             op_cut_plane_id: op_cut_plane.id().clone(),
             diff_id: diff_item.id().clone(),
+            anim_4d_id: anim_4d_item.id().clone(),
             help_id: help_item.id().clone(),
         }
     }
@@ -353,6 +364,71 @@ fn paint_arrow_down_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
     ));
 }
 
+fn paint_gear_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let c = rect.center();
+    let r = rect.width().min(rect.height()) * 0.34;
+    let ring_r = r * 0.68;
+    let inner_r = r * 0.28;
+    let tooth_in = ring_r * 0.92;
+    let tooth_out = r * 1.05;
+    for i in 0..8 {
+        let a = (i as f32) * std::f32::consts::FRAC_PI_4;
+        let p0 = c + Vec2::new(tooth_in * a.cos(), tooth_in * a.sin());
+        let p1 = c + Vec2::new(tooth_out * a.cos(), tooth_out * a.sin());
+        painter.line_segment([p0, p1], Stroke::new(1.8_f32, color));
+    }
+    painter.circle_stroke(c, ring_r, Stroke::new(1.7_f32, color));
+    painter.circle_stroke(c, inner_r, Stroke::new(1.2_f32, color));
+}
+
+fn paint_warning_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let c = rect.center();
+    let r = rect.width().min(rect.height()) * 0.42;
+    let top = Pos2::new(c.x, c.y - r);
+    let bl = Pos2::new(c.x - r * 0.92, c.y + r * 0.78);
+    let br = Pos2::new(c.x + r * 0.92, c.y + r * 0.78);
+    let stroke = Stroke::new(1.5_f32, color);
+    painter.line_segment([top, bl], stroke);
+    painter.line_segment([bl, br], stroke);
+    painter.line_segment([br, top], stroke);
+    painter.line_segment(
+        [Pos2::new(c.x, c.y - r * 0.35), Pos2::new(c.x, c.y + r * 0.25)],
+        Stroke::new(1.6_f32, color),
+    );
+    painter.circle_filled(Pos2::new(c.x, c.y + r * 0.50), 1.1, color);
+}
+
+fn paint_close_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let c = rect.center();
+    let d = rect.width().min(rect.height()) * 0.23;
+    let stroke = Stroke::new(1.5_f32, color);
+    painter.line_segment([c + Vec2::new(-d, -d), c + Vec2::new(d, d)], stroke);
+    painter.line_segment([c + Vec2::new(-d, d), c + Vec2::new(d, -d)], stroke);
+}
+
+fn paint_plus_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let c = rect.center();
+    let d = rect.width().min(rect.height()) * 0.26;
+    let stroke = Stroke::new(1.6_f32, color);
+    painter.line_segment([c + Vec2::new(-d, 0.0), c + Vec2::new(d, 0.0)], stroke);
+    painter.line_segment([c + Vec2::new(0.0, -d), c + Vec2::new(0.0, d)], stroke);
+}
+
+fn paint_play_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let c = rect.center();
+    painter.add(egui::Shape::convex_polygon(
+        vec![c + Vec2::new(-3.2, -4.2), c + Vec2::new(4.2, 0.0), c + Vec2::new(-3.2, 4.2)],
+        color,
+        Stroke::NONE,
+    ));
+}
+
+fn paint_pause_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let c = rect.center();
+    painter.rect_filled(Rect::from_center_size(c + Vec2::new(-2.4, 0.0), Vec2::new(2.4, 8.2)), 0.5, color);
+    painter.rect_filled(Rect::from_center_size(c + Vec2::new(2.4, 0.0), Vec2::new(2.4, 8.2)), 0.5, color);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum WorkspaceMode {
     Workspace(usize),
@@ -383,6 +459,7 @@ impl DiffMetric {
 #[derive(Clone)]
 struct WindowObject {
     vol_idx: usize,
+    series_name: Option<String>,
     visible: bool,
     gain: f32,
     clip_mode: ClipMode,
@@ -395,6 +472,29 @@ struct WindowObject {
     show_color: bool,
     show_wiggle: bool,
     reversed_polarity: bool,
+}
+
+#[derive(Clone)]
+struct Scrubber4DState {
+    frame_idx: usize,
+    playing: bool,
+    fps: f32,
+    loop_play: bool,
+    live_follow: bool,
+    last_tick: std::time::Instant,
+}
+
+impl Default for Scrubber4DState {
+    fn default() -> Self {
+        Self {
+            frame_idx: 0,
+            playing: false,
+            fps: 4.0,
+            loop_play: true,
+            live_follow: true,
+            last_tick: std::time::Instant::now(),
+        }
+    }
 }
 
 struct ViewportWindow {
@@ -412,6 +512,7 @@ struct ViewportWindow {
     cmap: Colormap,
     state_2d: Seismic2DState,
     state_3d: Cube3DState,
+    scrubber_4d: Scrubber4DState,
     cached_slices: HashMap<usize, (u64, Slice2D)>,
 }
 
@@ -432,6 +533,7 @@ impl ViewportWindow {
             cmap: Colormap::RedWhiteBlue,
             state_2d: Seismic2DState::default(),
             state_3d: Cube3DState::default(),
+            scrubber_4d: Scrubber4DState::default(),
             cached_slices: HashMap::new(),
         }
     }
@@ -441,9 +543,10 @@ impl ViewportWindow {
     }
 
     fn add_volume(&mut self, vol_idx: usize) {
-        if !self.items.iter().any(|it| it.vol_idx == vol_idx) {
+        if !self.items.iter().any(|it| it.series_name.is_none() && it.vol_idx == vol_idx) {
             self.items.push(WindowObject {
                 vol_idx,
+                series_name: None,
                 visible: true,
                 gain: 1.0,
                 clip_mode: ClipMode::SymmetricPercentile,
@@ -457,6 +560,39 @@ impl ViewportWindow {
                 show_wiggle: false,
                 reversed_polarity: false,
             });
+            self.state_2d.invalidate_texture();
+        }
+    }
+
+    fn add_series(&mut self, series: &Series4D, vols: &[SeismicVolume]) {
+        if series.frames.is_empty() {
+            return;
+        }
+        if !self.items.iter().any(|it| it.series_name.as_deref() == Some(series.name.as_str())) {
+            let vidx = series.frames[0];
+            let non_neg = vols.get(vidx).map(|v| v.min_amp >= 0.0).unwrap_or(false);
+            self.items.push(WindowObject {
+                vol_idx: vidx,
+                series_name: Some(series.name.clone()),
+                visible: true,
+                gain: 1.0,
+                clip_mode: if non_neg {
+                    ClipMode::AsymmetricPercentile
+                } else {
+                    ClipMode::SymmetricPercentile
+                },
+                clip_percentile: 99.0,
+                clip_min: -1.0,
+                clip_max: 1.0,
+                agc_enabled: false,
+                agc_win_ms: 200.0,
+                cmap: if non_neg { Colormap::Turbo } else { Colormap::RedWhiteBlue },
+                show_color: true,
+                show_wiggle: false,
+                reversed_polarity: false,
+            });
+            self.scrubber_4d.frame_idx = 0;
+            self.scrubber_4d.last_tick = std::time::Instant::now();
             self.state_2d.invalidate_texture();
         }
     }
@@ -507,6 +643,8 @@ impl WorkspaceTab {
 struct GViewerApp {
     raw_volumes: Vec<SeismicVolume>,
     proc_volumes: Vec<SeismicVolume>,
+    series_4d: Vec<Series4D>,
+    file_mtimes: HashMap<PathBuf, std::time::SystemTime>,
     data_gen: u64,
     selected_proj_vol: Option<usize>,
     mode: WorkspaceMode,
@@ -536,6 +674,15 @@ struct GViewerApp {
     diff_b: usize,
     diff_name: String,
 
+    show_anim_builder: bool,
+    anim_builder_name: String,
+    anim_builder_frames: Vec<String>,
+    anim_builder_editing: Option<String>,
+    anim_builder_search: String,
+
+    config_warning: Option<String>,
+    last_saved_config_text: String,
+
     headers_selected_trace: Option<usize>,
     confirm_remove_win_obj: Option<(usize, usize, String)>,
     show_shortcuts: bool,
@@ -563,12 +710,24 @@ impl GViewerApp {
     }
 
     fn new(cc: &eframe::CreationContext<'_>, screenshot_path: Option<PathBuf>) -> Self {
-        let app_config = AppConfig::load();
         Self::apply_theme(&cc.egui_ctx);
+
+        let (app_config, mut config_warning, last_saved_config_text) = match AppConfig::load_checked() {
+            Ok(cfg) => {
+                let serialized = cfg.serialize_to_string();
+                (cfg, None, serialized)
+            }
+            Err(err) => {
+                let warn = format!(
+                    "Configuration integrity check failed:\n{err}\n\nStarted with a fresh default workspace."
+                );
+                (AppConfig::default(), Some(warn), String::new())
+            }
+        };
 
         let mut next_win_id = 1usize;
         let workspaces: Vec<WorkspaceTab> = (0..15).map(|_| WorkspaceTab::new(&mut next_win_id)).collect();
-        let restore_dir = if screenshot_path.is_none() {
+        let restore_dir = if screenshot_path.is_none() && config_warning.is_none() {
             app_config
                 .last_folder
                 .as_ref()
@@ -581,6 +740,8 @@ impl GViewerApp {
         let mut app = Self {
             raw_volumes: Vec::new(),
             proc_volumes: Vec::new(),
+            series_4d: Vec::new(),
+            file_mtimes: HashMap::new(),
             data_gen: 0,
             selected_proj_vol: None,
             mode: WorkspaceMode::Workspace(0),
@@ -609,6 +770,15 @@ impl GViewerApp {
             diff_a: 0,
             diff_b: 1,
             diff_name: "Diff_1".to_string(),
+
+            show_anim_builder: false,
+            anim_builder_name: "Anim_1".to_string(),
+            anim_builder_frames: Vec::new(),
+            anim_builder_editing: None,
+            anim_builder_search: String::new(),
+
+            config_warning: config_warning.take(),
+            last_saved_config_text,
 
             headers_selected_trace: None,
             confirm_remove_win_obj: None,
@@ -640,6 +810,9 @@ impl GViewerApp {
     }
 
     fn save_current_folder_config(&mut self) {
+        if self.config_warning.is_some() {
+            return;
+        }
         self.app_config.show_sidebar = self.show_sidebar;
         self.app_config.sidebar_width = self.sidebar_width;
         self.app_config.last_folder = self
@@ -658,6 +831,7 @@ impl GViewerApp {
                         .filter_map(|it| {
                             self.proc_volumes.get(it.vol_idx).map(|v| SavedWindowObject {
                                 file_name: v.name.clone(),
+                                series_name: it.series_name.clone(),
                                 visible: it.visible,
                                 gain: it.gain,
                                 custom_clip: it.clip_mode == ClipMode::Manual,
@@ -713,16 +887,51 @@ impl GViewerApp {
                     windows: saved_wins,
                 });
             }
+            let saved_series: Vec<SavedSeries4D> = self
+                .series_4d
+                .iter()
+                .map(|s| SavedSeries4D {
+                    name: s.name.clone(),
+                    frame_names: s.frame_names.clone(),
+                })
+                .collect();
             self.app_config.folders.insert(
                 fkey,
                 FolderConfig {
                     active_workspace: self.active_workspace,
+                    series_4d: saved_series,
                     workspaces: saved_ws,
                 },
             );
         }
-        self.app_config.save();
+        let serialized = self.app_config.serialize_to_string();
+        if serialized != self.last_saved_config_text {
+            self.app_config.save();
+            self.last_saved_config_text = serialized;
+        }
         self.last_config_save = std::time::Instant::now();
+    }
+
+    fn reset_project_and_workspaces(&mut self) {
+        self.raw_volumes.clear();
+        self.proc_volumes.clear();
+        self.series_4d.clear();
+        self.file_mtimes.clear();
+        self.selected_proj_vol = None;
+        self.headers_selected_trace = None;
+        self.confirm_remove_win_obj = None;
+        self.anim_builder_frames.clear();
+        self.anim_builder_editing = None;
+        self.anim_builder_search.clear();
+        self.diff_a = 0;
+        self.diff_b = 1;
+        self.data_gen = self.data_gen.wrapping_add(1);
+
+        self.next_win_id = 1;
+        self.workspaces = (0..15).map(|_| WorkspaceTab::new(&mut self.next_win_id)).collect();
+        self.active_workspace = 0;
+        self.mode = WorkspaceMode::Workspace(0);
+        self.active_win_id = 1;
     }
 
     fn restore_folder_config(&mut self, dir: &std::path::Path) {
@@ -730,6 +939,25 @@ impl GViewerApp {
         let Some(fcfg) = self.app_config.folders.get(&fkey).cloned() else {
             return;
         };
+        if let Err(err) = AppConfig::validate_folder_config(&fcfg) {
+            self.app_config.folders.remove(&fkey);
+            self.reset_project_and_workspaces();
+            self.watched_folder = Some(dir.to_path_buf());
+            self.refresh_watched_folder();
+            self.config_warning = Some(format!(
+                "Workspace configuration for \"{}\" is corrupted:\n{err}\n\nCreated a fresh default workspace.",
+                dir.display()
+            ));
+            return;
+        }
+
+        self.series_4d = fcfg
+            .series_4d
+            .iter()
+            .map(|s| Series4D::new(s.name.clone(), s.frame_names.clone()))
+            .collect();
+        self.resolve_series_4d();
+
         for (wi, sws) in fcfg.workspaces.iter().enumerate().take(15) {
             let ws = &mut self.workspaces[wi];
             ws.rows = sws.rows.clamp(1, 20);
@@ -772,8 +1000,14 @@ impl GViewerApp {
                 win.items.clear();
                 for sobj in &swin.items {
                     if let Some(vidx) = self.proc_volumes.iter().position(|v| v.name == sobj.file_name) {
+                        let sname = sobj
+                            .series_name
+                            .as_ref()
+                            .filter(|sn| self.series_4d.iter().any(|s| &s.name == *sn && !s.frames.is_empty()))
+                            .cloned();
                         win.items.push(WindowObject {
                             vol_idx: vidx,
+                            series_name: sname,
                             visible: sobj.visible,
                             gain: sobj.gain,
                             clip_mode: sobj.clip_mode,
@@ -807,13 +1041,62 @@ impl GViewerApp {
         self.next_win_id = 1;
         self.workspaces = (0..15).map(|_| WorkspaceTab::new(&mut self.next_win_id)).collect();
         self.active_win_id = 1;
+        self.series_4d.clear();
+        self.config_warning = None;
         self.app_config = AppConfig::default();
         self.app_config.save();
+        self.last_saved_config_text = self.app_config.serialize_to_string();
         Self::apply_theme(ctx);
         self.status_msg = "Reset all workspace settings to defaults.".to_string();
     }
 
+    fn resolve_series_4d(&mut self) {
+        let prev_counts: HashMap<String, usize> =
+            self.series_4d.iter().map(|s| (s.name.clone(), s.frames.len())).collect();
+        let names: Vec<String> = self.proc_volumes.iter().map(|v| v.name.clone()).collect();
+        let name_refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
+        for s in &mut self.series_4d {
+            s.resolve(&name_refs);
+        }
+        let series_list = self.series_4d.clone();
+        for ws in &mut self.workspaces {
+            for w in &mut ws.windows {
+                let mut primary_len: Option<(String, usize)> = None;
+                for it in &mut w.items {
+                    if let Some(ref sname) = it.series_name {
+                        if let Some(s) = series_list.iter().find(|s| &s.name == sname && !s.frames.is_empty()) {
+                            let n = s.frames.len();
+                            if primary_len.is_none() {
+                                primary_len = Some((sname.clone(), n));
+                            }
+                            let grew = prev_counts.get(sname).copied().unwrap_or(0) < n;
+                            if grew && w.scrubber_4d.live_follow && !w.scrubber_4d.playing {
+                                w.scrubber_4d.frame_idx = n.saturating_sub(1);
+                                w.state_2d.invalidate_texture();
+                            } else if w.scrubber_4d.frame_idx >= n {
+                                w.scrubber_4d.frame_idx = n.saturating_sub(1);
+                            }
+                            it.vol_idx = s.frames[w.scrubber_4d.frame_idx];
+                        } else {
+                            it.series_name = None;
+                        }
+                    }
+                }
+                if let Some((ref sname, n)) = primary_len {
+                    if prev_counts.get(sname).copied().unwrap_or(0) < n && w.scrubber_4d.live_follow {
+                        w.state_2d.invalidate_texture();
+                    }
+                }
+            }
+        }
+    }
+
     fn load_segy_path(&mut self, path: &std::path::Path, target_win_id: Option<usize>) {
+        if let Ok(meta) = std::fs::metadata(path) {
+            if let Ok(mt) = meta.modified() {
+                self.file_mtimes.insert(path.to_path_buf(), mt);
+            }
+        }
         match SeismicVolume::load_from_file(path) {
             Ok(vol) => {
                 self.status_msg = format!(
@@ -821,6 +1104,13 @@ impl GViewerApp {
                     vol.name, vol.n_traces, vol.nz, vol.dt_ms
                 );
                 self.resample_dt = vol.dt_ms;
+                if let Some(existing) = self.raw_volumes.iter().position(|v| v.file_path.as_deref() == Some(path)) {
+                    self.raw_volumes[existing] = vol.clone();
+                    self.proc_volumes[existing] = vol;
+                    self.data_gen = self.data_gen.wrapping_add(1);
+                    self.reprocess_all();
+                    return;
+                }
                 self.raw_volumes.push(vol.clone());
                 self.proc_volumes.push(vol);
                 self.data_gen = self.data_gen.wrapping_add(1);
@@ -858,12 +1148,39 @@ impl GViewerApp {
         }
     }
 
+    fn switch_to_folder(&mut self, dir: PathBuf) {
+        match AppConfig::load_checked() {
+            Ok(disk_cfg) => {
+                if self.watched_folder.is_some() && self.config_warning.is_none() {
+                    self.save_current_folder_config();
+                    self.app_config = AppConfig::load_checked().unwrap_or(disk_cfg);
+                } else {
+                    self.app_config = disk_cfg;
+                }
+            }
+            Err(err) => {
+                self.reset_project_and_workspaces();
+                self.app_config = AppConfig::default();
+                self.watched_folder = Some(dir.clone());
+                self.refresh_watched_folder();
+                self.config_warning = Some(format!(
+                    "Config integrity error while opening \"{}\":\n{err}\n\nA fresh default workspace has been created.",
+                    dir.display()
+                ));
+                self.status_msg = format!("Config error — started fresh workspace for {}", dir.display());
+                return;
+            }
+        }
+        self.reset_project_and_workspaces();
+        self.watched_folder = Some(dir.clone());
+        self.refresh_watched_folder();
+        self.restore_folder_config(&dir);
+        self.status_msg = format!("Opened folder: {}", dir.display());
+    }
+
     fn open_folder_dialog(&mut self) {
         if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-            self.save_current_folder_config();
-            self.watched_folder = Some(dir.clone());
-            self.refresh_watched_folder();
-            self.restore_folder_config(&dir);
+            self.switch_to_folder(dir);
         }
     }
 
@@ -883,11 +1200,14 @@ impl GViewerApp {
             .collect();
         paths.sort();
         for p in paths {
-            let already_loaded = self
-                .raw_volumes
-                .iter()
-                .any(|v| v.file_path.as_ref() == Some(&p));
-            if !already_loaded {
+            let loaded_pos = self.raw_volumes.iter().position(|v| v.file_path.as_ref() == Some(&p));
+            let disk_mtime = std::fs::metadata(&p).and_then(|m| m.modified()).ok();
+            let modified = match (loaded_pos, disk_mtime) {
+                (None, _) => true,
+                (Some(_), Some(mt)) => self.file_mtimes.get(&p).copied() != Some(mt),
+                (Some(_), None) => false,
+            };
+            if modified {
                 self.load_segy_path(&p, None);
             }
         }
@@ -896,6 +1216,9 @@ impl GViewerApp {
     fn remove_volume(&mut self, idx: usize) {
         if idx >= self.raw_volumes.len() {
             return;
+        }
+        if let Some(p) = self.raw_volumes[idx].file_path.clone() {
+            self.file_mtimes.remove(&p);
         }
         self.raw_volumes.remove(idx);
         self.proc_volumes.remove(idx);
@@ -912,10 +1235,12 @@ impl GViewerApp {
         self.diff_b = self.diff_b.min(max_i);
         for ws in &mut self.workspaces {
             for w in &mut ws.windows {
-                w.items.retain(|it| it.vol_idx != idx);
+                w.items.retain(|it| it.series_name.is_some() || it.vol_idx != idx);
                 for it in &mut w.items {
                     if it.vol_idx > idx {
                         it.vol_idx -= 1;
+                    } else if it.vol_idx == idx {
+                        it.vol_idx = 0;
                     }
                 }
                 if w.items.is_empty() {
@@ -925,6 +1250,7 @@ impl GViewerApp {
                 w.state_2d.invalidate_texture();
             }
         }
+        self.resolve_series_4d();
     }
 
     fn create_diff_object(&mut self) {
@@ -996,6 +1322,7 @@ impl GViewerApp {
         self.raw_volumes.push(out.clone());
         self.proc_volumes.push(out);
         self.data_gen = self.data_gen.wrapping_add(1);
+        self.resolve_series_4d();
         let new_idx = self.proc_volumes.len() - 1;
         let wid = self.active_win_id;
         if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
@@ -1024,6 +1351,7 @@ impl GViewerApp {
                 w.state_2d.invalidate_texture();
             }
         }
+        self.resolve_series_4d();
     }
 
     fn active_vol_ref(&self) -> Option<&SeismicVolume> {
@@ -1265,7 +1593,7 @@ impl GViewerApp {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
                         RichText::new(format!(
-                            "Trc {trc_lbl} | Peak: {max_abs:.4} | RMS: {rms:.4} | dt: {dt_ms:.2} ms"
+                            "Trc {trc_lbl} | Peak: {max_abs:.4} | RMS: {rms:.4} | dZ: {dt_ms:.2}"
                         ))
                         .size(11.0),
                     );
@@ -1386,7 +1714,7 @@ impl GViewerApp {
                     wp_all.text(
                         Pos2::new(x, wave_rect.bottom() - 3.0),
                         egui::Align2::CENTER_BOTTOM,
-                        format!("{t_ms:.0} ms"),
+                        format!("{t_ms:.0}"),
                         FontId::proportional(9.5),
                         lbl_muted,
                     );
@@ -1596,6 +1924,7 @@ impl GViewerApp {
         ui: &mut egui::Ui,
         win: &mut ViewportWindow,
         proc_volumes: &[SeismicVolume],
+        series_4d: &[Series4D],
         data_gen: u64,
         active_win_id: &mut usize,
         _cmap: Colormap,
@@ -1607,13 +1936,39 @@ impl GViewerApp {
         sync_2d_src: &mut Option<(f32, f32, Vec2)>,
         sync_3d_src: &mut Option<(f32, f32, f32, Vec2)>,
         link_slice_src: &mut Option<(SliceAxis, usize, usize, usize, usize, Cube3DState)>,
+        link_4d_src: &mut Option<usize>,
         confirm_remove_win_obj: &mut Option<(usize, usize, String)>,
         dropped_os_files: &[PathBuf],
         os_drop_target_win: &mut Option<usize>,
     ) {
         let win_rect = ui.available_rect_before_wrap();
 
-        // Check internal drag-and-drop from Project Tree
+        // Check internal drag-and-drop from Project Tree (volumes & 4D series)
+        if let Some(dragged_series) = ui
+            .ctx()
+            .memory(|m| m.data.get_temp::<String>(egui::Id::new("drag_series_name")))
+        {
+            let ptr = ui.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()).or(i.pointer.latest_pos()));
+            if let Some(pos) = ptr {
+                if win_rect.contains(pos) {
+                    ui.painter().rect_stroke(win_rect, 2.0, Stroke::new(2.5_f32, Color32::from_rgb(130, 60, 200)));
+                    if ui.input(|i| i.pointer.any_released()) {
+                        if let Some(s) = series_4d.iter().find(|s| s.name == dragged_series) {
+                            let was_empty = win.items.is_empty();
+                            win.add_series(s, proc_volumes);
+                            if was_empty {
+                                if let Some(v0) = s.frames.first().and_then(|&vi| proc_volumes.get(vi)) {
+                                    win.inline_idx = v0.nx / 2;
+                                    win.xline_idx = v0.ny / 2;
+                                    win.time_idx = v0.nz / 2;
+                                }
+                            }
+                            *active_win_id = win.id;
+                        }
+                    }
+                }
+            }
+        }
         if let Some(dragged_vol_idx) = ui.ctx().memory(|m| m.data.get_temp::<usize>(egui::Id::new("drag_vol_idx"))) {
             let ptr = ui.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()).or(i.pointer.latest_pos()));
             if let Some(pos) = ptr {
@@ -1671,15 +2026,27 @@ impl GViewerApp {
             win.show_subpanel = !win.show_subpanel;
         }
 
-        let vis_names: Vec<&str> = win
+        let vis_names: Vec<String> = win
             .items
             .iter()
             .filter(|it| it.visible)
-            .filter_map(|it| proc_volumes.get(it.vol_idx).map(|v| v.name.as_str()))
+            .filter_map(|it| {
+                if let Some(ref sname) = it.series_name {
+                    if let Some(s) = series_4d.iter().find(|s| &s.name == sname && !s.frames.is_empty()) {
+                        let f = win.scrubber_4d.frame_idx.min(s.frames.len() - 1);
+                        let fname = proc_volumes
+                            .get(s.frames[f])
+                            .map(|v| v.name.as_str())
+                            .unwrap_or("?");
+                        return Some(format!("{sname} [{}/{} {fname}]", f + 1, s.frames.len()));
+                    }
+                }
+                proc_volumes.get(it.vol_idx).map(|v| v.name.clone())
+            })
             .collect();
         let title_names = match vis_names.len() {
             0 => "Empty".to_string(),
-            1 => vis_names[0].to_string(),
+            1 => vis_names[0].clone(),
             2 => format!("{} + {}", vis_names[0], vis_names[1]),
             n => format!("{} + {} (+{})", vis_names[0], vis_names[1], n - 2),
         };
@@ -1806,7 +2173,7 @@ impl GViewerApp {
                                         }
                                     }
                                     2 => {
-                                        if ui.checkbox(&mut win.state_2d.show_timelines, "Timelines").changed() {
+                                        if ui.checkbox(&mut win.state_2d.show_timelines, "Z-Lines").changed() {
                                             win.state_2d.invalidate_texture();
                                         }
                                     }
@@ -1819,7 +2186,7 @@ impl GViewerApp {
                                 }
                             }
                         });
-                        mb.response.on_hover_text("View operations (1:1, Colorbar, Timelines, Header Plot)");
+                        mb.response.on_hover_text("View operations (1:1, Colorbar, Z-Lines, Header Plot)");
                     }
 
                     for op_idx in (0..inline_count).rev() {
@@ -1860,9 +2227,9 @@ impl GViewerApp {
                             paint_check_badge(ui.painter(), btn_r, fg);
                         }
                         let tip = match op_idx {
-                            0 => "True Aspect (1:1) [✓]",
+                            0 => "True Aspect (1:1)",
                             1 => "Show Colorbar",
-                            2 => "Show Timelines",
+                            2 => "Show Z-Lines",
                             3 => "Show Header Plot",
                             _ => "",
                         };
@@ -1988,7 +2355,7 @@ impl GViewerApp {
         } else {
             0.0
         };
-        let canvas_r = if sub_w > 0.0 {
+        let mut canvas_r = if sub_w > 0.0 {
             let sub_r = Rect::from_min_size(body_r.min, Vec2::new(sub_w, body_r.height()));
             let split_w = 5.0;
             let div_r = Rect::from_min_size(Pos2::new(sub_r.right(), body_r.top()), Vec2::new(split_w, body_r.height()));
@@ -2227,23 +2594,23 @@ impl GViewerApp {
                                         *confirm_remove_win_obj = Some((win.id, ii, v.name.clone()));
                                     }
                                     if total_items >= 2 {
-                                        if ii > 0 {
-                                            let (ar_r, ar_resp) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::click());
-                                            let ar_bg = if ar_resp.hovered() { pal.active_bg } else { pal.btn_bg };
-                                            ui.painter().rect_filled(ar_r, 3.0, ar_bg);
-                                            paint_arrow_up_icon(ui.painter(), ar_r, pal.text_primary);
-                                            if ar_resp.on_hover_text("Move layer earlier (A)").clicked() {
-                                                swap_req = Some((ii, ii - 1));
-                                            }
+                                        let disabled_fg = Color32::from_rgb(185, 192, 204);
+                                        let (up_r, up_resp) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::click());
+                                        let can_up = ii > 0;
+                                        let up_bg = if can_up && up_resp.hovered() { pal.active_bg } else { pal.btn_bg };
+                                        ui.painter().rect_filled(up_r, 3.0, up_bg);
+                                        paint_arrow_up_icon(ui.painter(), up_r, if can_up { pal.text_primary } else { disabled_fg });
+                                        if up_resp.on_hover_text("Move layer earlier (A)").clicked() && can_up {
+                                            swap_req = Some((ii, ii - 1));
                                         }
-                                        if ii + 1 < total_items {
-                                            let (ar_r, ar_resp) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::click());
-                                            let ar_bg = if ar_resp.hovered() { pal.active_bg } else { pal.btn_bg };
-                                            ui.painter().rect_filled(ar_r, 3.0, ar_bg);
-                                            paint_arrow_down_icon(ui.painter(), ar_r, pal.text_primary);
-                                            if ar_resp.on_hover_text("Move layer later (B)").clicked() {
-                                                swap_req = Some((ii, ii + 1));
-                                            }
+
+                                        let (dn_r, dn_resp) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::click());
+                                        let can_dn = ii + 1 < total_items;
+                                        let dn_bg = if can_dn && dn_resp.hovered() { pal.active_bg } else { pal.btn_bg };
+                                        ui.painter().rect_filled(dn_r, 3.0, dn_bg);
+                                        paint_arrow_down_icon(ui.painter(), dn_r, if can_dn { pal.text_primary } else { disabled_fg });
+                                        if dn_resp.on_hover_text("Move layer later (B)").clicked() && can_dn {
+                                            swap_req = Some((ii, ii + 1));
                                         }
                                     }
                                     if show_badges {
@@ -2261,10 +2628,20 @@ impl GViewerApp {
                                             ui.label(RichText::new(badge).size(10.0).strong().color(bcol));
                                         }
                                     }
-                                    ui.label(RichText::new(&v.name).size(11.0).strong());
+                                    if item.series_name.is_some() {
+                                        ui.label(
+                                            RichText::new("[4D]")
+                                                .size(10.0)
+                                                .strong()
+                                                .color(Color32::from_rgb(130, 60, 200)),
+                                        );
+                                    }
+                                    let disp_name = item.series_name.as_deref().unwrap_or(v.name.as_str());
+                                    ui.label(RichText::new(disp_name).size(11.0).strong());
                                 });
                                 let mut obj_changed = false;
-                                ui.indent(("win_obj_props", win.id, vi), |ui| {
+                                let stable_id = item.series_name.clone().unwrap_or_else(|| v.name.clone());
+                                ui.indent(("win_obj_props", win.id, &stable_id), |ui| {
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 3.0;
                                         ui.label(RichText::new("Gain").size(10.0).color(Color32::GRAY));
@@ -2278,7 +2655,7 @@ impl GViewerApp {
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 3.0;
                                         ui.label(RichText::new("Clip").size(10.0).color(Color32::GRAY));
-                                        egui::ComboBox::from_id_salt(("obj_clip_mode", win.id, vi))
+                                        egui::ComboBox::from_id_salt(("obj_clip_mode", win.id, &stable_id))
                                             .selected_text(item.clip_mode.label())
                                             .width(76.0)
                                             .show_ui(ui, |ui| {
@@ -2365,7 +2742,7 @@ impl GViewerApp {
                                             obj_changed = true;
                                         }
                                     });
-                                    egui::ComboBox::from_id_salt(("obj_cmap_combo", win.id, vi))
+                                    egui::ComboBox::from_id_salt(("obj_cmap_combo", win.id, &stable_id))
                                         .selected_text(item.cmap.label())
                                         .width(126.0)
                                         .show_ui(ui, |ui| {
@@ -2426,7 +2803,7 @@ impl GViewerApp {
                             }
                             if nz > 1 {
                                 ui.horizontal(|ui| {
-                                    if ui.checkbox(&mut win.state_3d.show_time, "Time").changed() {
+                                    if ui.checkbox(&mut win.state_3d.show_time, "Z").changed() {
                                         cube_slice_changed = true;
                                     }
                                     if ui.add(egui::Slider::new(&mut win.time_idx, 0..=nz.saturating_sub(1)).show_value(false)).changed() {
@@ -2479,6 +2856,203 @@ impl GViewerApp {
 
         if ui.rect_contains_pointer(body_r) && ui.input(|i| i.pointer.any_pressed()) {
             *active_win_id = win.id;
+        }
+
+        // Synchronize 4D Series frames & draw 4D Iteration Scrubber bar if any visible item is a 4D series
+        let primary_series: Option<&Series4D> = win
+            .items
+            .iter()
+            .filter(|it| it.visible)
+            .find_map(|it| it.series_name.as_ref().and_then(|sn| series_4d.iter().find(|s| &s.name == sn)));
+        if let Some(series) = primary_series {
+            let n_frames = series.frames.len().max(1);
+            if win.scrubber_4d.frame_idx >= n_frames {
+                win.scrubber_4d.frame_idx = n_frames - 1;
+            }
+            let mut series_changed = false;
+            if win.scrubber_4d.playing && n_frames >= 2 {
+                let interval = 1.0 / win.scrubber_4d.fps.clamp(0.5, 30.0);
+                if win.scrubber_4d.last_tick.elapsed().as_secs_f32() >= interval {
+                    win.scrubber_4d.last_tick = std::time::Instant::now();
+                    if win.scrubber_4d.frame_idx + 1 < n_frames {
+                        win.scrubber_4d.frame_idx += 1;
+                        series_changed = true;
+                    } else if win.scrubber_4d.loop_play {
+                        win.scrubber_4d.frame_idx = 0;
+                        series_changed = true;
+                    } else {
+                        win.scrubber_4d.playing = false;
+                    }
+                }
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f32(
+                    (1.0 / win.scrubber_4d.fps.clamp(1.0, 30.0)).min(0.25),
+                ));
+            }
+
+            if canvas_r.height() > 80.0 && canvas_r.width() > 140.0 {
+                let bar_h = 28.0_f32;
+                let scrubber_r = Rect::from_min_max(
+                    Pos2::new(canvas_r.left(), canvas_r.bottom() - bar_h),
+                    canvas_r.max,
+                );
+                canvas_r.max.y -= bar_h;
+                ui.painter().rect_filled(scrubber_r, 0.0, pal.win_hdr_bg);
+                ui.painter().line_segment(
+                    [Pos2::new(scrubber_r.left(), scrubber_r.top()), Pos2::new(scrubber_r.right(), scrubber_r.top())],
+                    Stroke::new(1.0_f32, pal.border),
+                );
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(scrubber_r.shrink2(Vec2::new(6.0, 3.0))), |ui| {
+                    ui.horizontal_centered(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        let (play_r, play_resp) = ui.allocate_exact_size(Vec2::new(22.0, 20.0), egui::Sense::click());
+                        let play_bg = if win.scrubber_4d.playing {
+                            Color32::from_rgb(0, 100, 190)
+                        } else if play_resp.hovered() {
+                            pal.active_bg
+                        } else {
+                            pal.btn_bg
+                        };
+                        let play_fg = if win.scrubber_4d.playing { Color32::WHITE } else { pal.text_primary };
+                        ui.painter().rect_filled(play_r, 3.0, play_bg);
+                        if win.scrubber_4d.playing {
+                            paint_pause_icon(ui.painter(), play_r, play_fg);
+                        } else {
+                            paint_play_icon(ui.painter(), play_r, play_fg);
+                        }
+                        if play_resp.on_hover_text("Play / Pause 4D evolution").clicked() {
+                            win.scrubber_4d.playing = !win.scrubber_4d.playing;
+                            win.scrubber_4d.last_tick = std::time::Instant::now();
+                        }
+
+                        if ui.small_button("<").on_hover_text("Previous iteration").clicked() {
+                            win.scrubber_4d.playing = false;
+                            win.scrubber_4d.live_follow = false;
+                            win.scrubber_4d.frame_idx = win.scrubber_4d.frame_idx.saturating_sub(1);
+                            series_changed = true;
+                        }
+                        let slider_w = (scrubber_r.width() - 330.0).clamp(50.0, 220.0);
+                        ui.spacing_mut().slider_width = slider_w;
+                        if ui
+                            .add(egui::Slider::new(&mut win.scrubber_4d.frame_idx, 0..=n_frames.saturating_sub(1)).show_value(false))
+                            .changed()
+                        {
+                            win.scrubber_4d.playing = false;
+                            win.scrubber_4d.live_follow = false;
+                            series_changed = true;
+                        }
+                        if ui.small_button(">").on_hover_text("Next iteration").clicked() {
+                            win.scrubber_4d.playing = false;
+                            win.scrubber_4d.live_follow = false;
+                            win.scrubber_4d.frame_idx = (win.scrubber_4d.frame_idx + 1).min(n_frames.saturating_sub(1));
+                            series_changed = true;
+                        }
+
+                        let cur_vidx = series.frames[win.scrubber_4d.frame_idx];
+                        let cur_fname = proc_volumes
+                            .get(cur_vidx)
+                            .map(|v| v.name.as_str())
+                            .unwrap_or("?");
+                        let short_name: String = if cur_fname.chars().count() > 20 {
+                            let tail: String = cur_fname.chars().take(19).collect();
+                            format!("{tail}…")
+                        } else {
+                            cur_fname.to_string()
+                        };
+                        ui.label(
+                            RichText::new(format!(
+                                "Frame {}/{} — {}",
+                                win.scrubber_4d.frame_idx + 1,
+                                n_frames,
+                                short_name
+                            ))
+                            .size(10.5)
+                            .monospace()
+                            .strong()
+                            .color(pal.text_primary),
+                        )
+                        .on_hover_text(cur_fname);
+
+                        if scrubber_r.width() > 380.0 {
+                            ui.separator();
+                            ui.label(RichText::new("FPS").size(10.0).color(pal.text_muted));
+                            ui.add(egui::DragValue::new(&mut win.scrubber_4d.fps).speed(0.2).range(0.5..=30.0));
+                            ui.checkbox(&mut win.scrubber_4d.loop_play, "Loop");
+                        }
+
+                        if scrubber_r.width() > 470.0 {
+                            let live_on = win.scrubber_4d.live_follow;
+                            let live_btn = egui::Button::new(
+                                RichText::new("Live")
+                                    .size(10.0)
+                                    .strong()
+                                    .color(if live_on { Color32::WHITE } else { pal.text_primary }),
+                            )
+                            .fill(if live_on { Color32::from_rgb(20, 145, 75) } else { pal.btn_bg })
+                            .small();
+                            if ui
+                                .add(live_btn)
+                                .on_hover_text("Live Watch: auto-jump to newly detected iterations in folder")
+                                .clicked()
+                            {
+                                win.scrubber_4d.live_follow = !win.scrubber_4d.live_follow;
+                                if win.scrubber_4d.live_follow {
+                                    win.scrubber_4d.playing = false;
+                                    win.scrubber_4d.frame_idx = n_frames.saturating_sub(1);
+                                    series_changed = true;
+                                }
+                            }
+
+                            let is_locked = win
+                                .items
+                                .iter()
+                                .find(|it| it.visible && it.series_name.is_some())
+                                .map(|it| it.clip_mode == ClipMode::Manual)
+                                .unwrap_or(false);
+                            let lock_btn = egui::Button::new(
+                                RichText::new(if is_locked { "Clip Locked" } else { "Lock Clip" })
+                                    .size(10.0)
+                                    .color(if is_locked { Color32::WHITE } else { pal.text_primary }),
+                            )
+                            .fill(if is_locked { Color32::from_rgb(0, 100, 190) } else { pal.btn_bg })
+                            .small();
+                            if ui
+                                .add(lock_btn)
+                                .on_hover_text("Freeze colorbar min/max across all 4D iterations")
+                                .clicked()
+                            {
+                                let (lo, hi) = win.state_2d.eff_range;
+                                for it in &mut win.items {
+                                    if it.series_name.is_some() {
+                                        if is_locked {
+                                            it.clip_mode = ClipMode::AsymmetricPercentile;
+                                        } else {
+                                            it.clip_mode = ClipMode::Manual;
+                                            it.clip_min = lo;
+                                            it.clip_max = hi;
+                                        }
+                                    }
+                                }
+                                win.state_2d.invalidate_texture();
+                            }
+                        }
+                    });
+                });
+            }
+
+            for it in &mut win.items {
+                if let Some(ref sn) = it.series_name {
+                    if let Some(s) = series_4d.iter().find(|s| &s.name == sn && !s.frames.is_empty()) {
+                        let fi = win.scrubber_4d.frame_idx.min(s.frames.len() - 1);
+                        it.vol_idx = s.frames[fi];
+                    }
+                }
+            }
+            if series_changed {
+                win.state_2d.invalidate_texture();
+                if win.linked {
+                    *link_4d_src = Some(win.scrubber_4d.frame_idx);
+                }
+            }
         }
 
         // Render active visible volume(s) in this window
@@ -2615,6 +3189,8 @@ impl GViewerApp {
                             w_item.cmap,
                             w_item.reversed_polarity,
                             win.state_2d.true_aspect_ratio,
+                            win.state_2d.show_colorbar,
+                            &mut win.state_2d.eff_range,
                             w_item.gain,
                             w_item.clip_mode,
                             w_item.clip_percentile,
@@ -2698,8 +3274,17 @@ impl eframe::App for GViewerApp {
 
         self.handle_shortcuts(ctx);
 
-        if self.watched_folder.is_some() && self.last_folder_scan.elapsed().as_secs_f32() >= 2.0 {
-            self.refresh_watched_folder();
+        let has_live_4d = !self.series_4d.is_empty()
+            || self
+                .active_windows()
+                .iter()
+                .any(|w| w.scrubber_4d.live_follow);
+        let scan_interval = if has_live_4d { 1.0 } else { 2.0 };
+        if self.watched_folder.is_some() {
+            if self.last_folder_scan.elapsed().as_secs_f32() >= scan_interval {
+                self.refresh_watched_folder();
+            }
+            ctx.request_repaint_after(std::time::Duration::from_secs_f32(scan_interval));
         }
 
         let pal = ThemePalette::light();
@@ -2719,6 +3304,12 @@ impl eframe::App for GViewerApp {
                     self.open_segy_dialog();
                 } else if ev.id == self.mac_menu.open_folder_id {
                     self.open_folder_dialog();
+                } else if ev.id == self.mac_menu.anim_4d_id {
+                    self.anim_builder_editing = None;
+                    self.anim_builder_name = format!("Anim_{}", self.series_4d.len() + 1);
+                    self.anim_builder_frames.clear();
+                    self.anim_builder_search.clear();
+                    self.show_anim_builder = true;
                 } else if ev.id == self.mac_menu.save_id {
                     if let Some(vol) = self.active_vol_ref().cloned() {
                         if let Some(path) = rfd::FileDialog::new()
@@ -2941,14 +3532,18 @@ impl eframe::App for GViewerApp {
                     }
 
                     ui.add_space(4.0);
-                    let gear_fill = if self.show_sidebar { pal.active_bg } else { Color32::TRANSPARENT };
+                    let (gear_r, gear_resp) = ui.allocate_exact_size(Vec2::new(46.0, 30.0), egui::Sense::click());
+                    let gear_fill = if self.show_sidebar {
+                        pal.active_bg
+                    } else if gear_resp.hovered() {
+                        pal.btn_bg
+                    } else {
+                        Color32::TRANSPARENT
+                    };
                     let gear_fg = if self.show_sidebar { pal.active_fg } else { pal.text_primary };
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("⚙").strong().size(12.0).color(gear_fg))
-                                .fill(gear_fill)
-                                .min_size(Vec2::new(46.0, 30.0)),
-                        )
+                    ui.painter().rect_filled(gear_r, 4.0, gear_fill);
+                    paint_gear_icon(ui.painter(), Rect::from_center_size(gear_r.center(), Vec2::splat(18.0)), gear_fg);
+                    if gear_resp
                         .on_hover_text("Toggle Project Objects (Cmd+\\ / Shift+F11)")
                         .clicked()
                     {
@@ -2985,8 +3580,8 @@ impl eframe::App for GViewerApp {
                         let (badge_rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), egui::Sense::hover());
                         ui.painter().rect_filled(badge_rect, 2.5, Color32::from_rgb(242, 169, 44));
                         ui.label(RichText::new("Project Objects").strong().size(12.0).color(pal.text_primary));
-                        if self.watched_folder.is_some() {
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if self.watched_folder.is_some() {
                                 let (ref_r, ref_resp) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::click());
                                 if ref_resp.hovered() {
                                     ui.painter().rect_filled(ref_r, 3.0, pal.btn_bg);
@@ -2998,8 +3593,8 @@ impl eframe::App for GViewerApp {
                                 {
                                     self.refresh_watched_folder();
                                 }
-                            });
-                        }
+                            }
+                        });
                     });
                     ui.separator();
 
@@ -3007,6 +3602,147 @@ impl eframe::App for GViewerApp {
                     if self.proc_volumes.is_empty() {
                         ui.label(RichText::new("No SEG-Y loaded.\nDrop files or use File -> Open.").size(11.0).color(pal.text_muted));
                     } else {
+                        if !self.series_4d.is_empty() {
+                            ui.label(
+                                RichText::new("4D Animations (Drag or +)")
+                                    .size(10.5)
+                                    .strong()
+                                    .color(Color32::from_rgb(130, 60, 200)),
+                            );
+                            let series_snapshot = self.series_4d.clone();
+                            let mut add_series_to_active: Option<Series4D> = None;
+                            let mut edit_series_req: Option<Series4D> = None;
+                            let mut delete_series_req: Option<String> = None;
+                            for s in &series_snapshot {
+                                let q = self.search_query.to_lowercase();
+                                if !q.is_empty() && !s.name.to_lowercase().contains(&q) {
+                                    continue;
+                                }
+                                let row_frame = egui::Frame::none()
+                                    .fill(Color32::from_rgb(241, 236, 250))
+                                    .rounding(3.0)
+                                    .inner_margin(egui::Margin::symmetric(4.0, 2.0));
+                                row_frame.show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        let (del_r, del_resp) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::click());
+                                        let del_bg = if del_resp.hovered() { Color32::from_rgb(248, 224, 224) } else { pal.btn_bg };
+                                        ui.painter().rect_filled(del_r, 3.0, del_bg);
+                                        paint_close_icon(ui.painter(), del_r, pal.text_primary);
+                                        if del_resp.on_hover_text("Delete 4D animation (keeps open SEG-Y files)").clicked() {
+                                            delete_series_req = Some(s.name.clone());
+                                        }
+
+                                        let (add_r, add_resp) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::click());
+                                        let add_bg = if add_resp.hovered() { pal.active_bg } else { pal.btn_bg };
+                                        ui.painter().rect_filled(add_r, 3.0, add_bg);
+                                        paint_plus_icon(ui.painter(), add_r, pal.text_primary);
+                                        if add_resp.on_hover_text("Open 4D animation in active window").clicked() {
+                                            add_series_to_active = Some(s.clone());
+                                        }
+
+                                        ui.label(
+                                            RichText::new("4D")
+                                                .strong()
+                                                .size(10.0)
+                                                .color(Color32::from_rgb(130, 60, 200)),
+                                        );
+                                        let lbl = format!("{} ({} frames)", s.name, s.frames.len());
+                                        let drag_resp = ui.add(
+                                            egui::Label::new(RichText::new(lbl).size(11.0).strong().color(pal.text_primary))
+                                                .sense(egui::Sense::click_and_drag()),
+                                        );
+                                        if drag_resp.clicked() {
+                                            if let Some(&vi) = s.frames.first() {
+                                                self.selected_proj_vol = Some(vi);
+                                            }
+                                        }
+                                        if drag_resp.drag_started() || drag_resp.dragged() {
+                                            ctx.memory_mut(|m| m.data.insert_temp(egui::Id::new("drag_series_name"), s.name.clone()));
+                                        }
+                                        if drag_resp.hovered() {
+                                            ctx.set_cursor_icon(egui::CursorIcon::Grab);
+                                        }
+                                        drag_resp.on_hover_text("Drag 4D animation onto any viewport window");
+
+                                        let (ed_r, ed_resp) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::click());
+                                        let ed_bg = if ed_resp.hovered() { pal.active_bg } else { pal.btn_bg };
+                                        ui.painter().rect_filled(ed_r, 3.0, ed_bg);
+                                        paint_gear_icon(ui.painter(), ed_r, pal.text_primary);
+                                        if ed_resp.on_hover_text("Edit 4D animation").clicked() {
+                                            edit_series_req = Some(s.clone());
+                                        }
+                                    });
+                                });
+                                ui.indent(("series_frames_list", &s.name), |ui| {
+                                    egui::CollapsingHeader::new(
+                                        RichText::new(format!("{} frames", s.frames.len())).size(10.0).color(pal.text_muted),
+                                    )
+                                    .id_salt(("series_collapse", &s.name))
+                                    .default_open(false)
+                                    .show(ui, |ui| {
+                                        let idx_digits = s.frames.len().to_string().len().max(2);
+                                        let idx_w = 10.0 + (idx_digits as f32) * 7.0;
+                                        for (fi, &vidx) in s.frames.iter().enumerate() {
+                                            if let Some(v) = self.proc_volumes.get(vidx) {
+                                                ui.horizontal(|ui| {
+                                                    let (num_r, _) = ui.allocate_exact_size(Vec2::new(idx_w, 16.0), egui::Sense::hover());
+                                                    ui.painter().text(
+                                                        num_r.left_center(),
+                                                        egui::Align2::LEFT_CENTER,
+                                                        format!("#{}", fi + 1),
+                                                        FontId::monospace(10.0),
+                                                        pal.text_muted,
+                                                    );
+                                                    if ui.selectable_label(self.selected_proj_vol == Some(vidx), RichText::new(&v.name).size(10.5)).clicked() {
+                                                        self.selected_proj_vol = Some(vidx);
+                                                        self.headers_selected_trace = None;
+                                                    }
+                                                });
+                                            }
+                                        }
+                                    });
+                                });
+                            }
+                            if let Some(del_name) = delete_series_req {
+                                self.series_4d.retain(|s| s.name != del_name);
+                                for ws in &mut self.workspaces {
+                                    for w in &mut ws.windows {
+                                        w.items.retain(|it| it.series_name.as_deref() != Some(del_name.as_str()));
+                                        w.state_2d.invalidate_texture();
+                                    }
+                                }
+                                if self.anim_builder_editing.as_deref() == Some(del_name.as_str()) {
+                                    self.anim_builder_editing = None;
+                                }
+                                self.save_current_folder_config();
+                            }
+                            if let Some(es) = edit_series_req {
+                                self.anim_builder_name = es.name.clone();
+                                self.anim_builder_frames = es.frame_names.clone();
+                                self.anim_builder_editing = Some(es.name);
+                                self.anim_builder_search.clear();
+                                self.show_anim_builder = true;
+                            }
+                            if let Some(s) = add_series_to_active {
+                                let v0 = s.frames.first().and_then(|&vi| self.proc_volumes.get(vi)).map(|v| (v.nx, v.ny, v.nz));
+                                let wid = self.active_win_id;
+                                let vols_ref = &self.proc_volumes;
+                                if let Some(ws) = self.workspaces.get_mut(self.active_workspace) {
+                                    if let Some(w) = ws.windows.iter_mut().find(|w| w.id == wid) {
+                                        w.add_series(&s, vols_ref);
+                                        if let Some((nx, ny, nz)) = v0 {
+                                            w.inline_idx = nx / 2;
+                                            w.xline_idx = ny / 2;
+                                            w.time_idx = nz / 2;
+                                        }
+                                    }
+                                }
+                            }
+                            ui.add_space(4.0);
+                            ui.separator();
+                        }
+
                         let mut remove_idx: Option<usize> = None;
                         for idx in 0..self.proc_volumes.len() {
                             let (name_match, accent, is_3d, name_str) = {
@@ -3137,6 +3873,310 @@ impl eframe::App for GViewerApp {
             self.show_diff_window = open;
         }
 
+        // Floating Tools -> New / Edit 4D Animation window (Option 1: cleanly separated modes)
+        if self.show_anim_builder {
+            let mut open = self.show_anim_builder;
+            let mut close_now = false;
+            let win_title = match &self.anim_builder_editing {
+                Some(orig) => format!("Edit 4D Animation — {orig}"),
+                None => "New 4D Animation".to_string(),
+            };
+            egui::Window::new(win_title)
+                .id(egui::Id::new("anim_4d_editor_window"))
+                .open(&mut open)
+                .default_size([620.0, 440.0])
+                .min_size([380.0, 260.0])
+                .resizable(true)
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Animation Name:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.anim_builder_name)
+                                .desired_width(240.0)
+                                .hint_text("Anim_1"),
+                        );
+                    });
+                    ui.separator();
+
+                    if self.proc_volumes.is_empty() {
+                        ui.label("No open SEG-Y files. Open or drop SEG-Y files first.");
+                        ui.add_space(8.0);
+                        if ui.button("Cancel").clicked() {
+                            close_now = true;
+                        }
+                    } else {
+                        let col_h = (ui.available_height() - 62.0).max(120.0);
+                        let q = self.anim_builder_search.trim().to_lowercase();
+                        let matching_vols: Vec<(usize, String, bool, [u8; 3])> = self
+                            .proc_volumes
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, v)| q.is_empty() || v.name.to_lowercase().contains(&q))
+                            .map(|(i, v)| (i, v.name.clone(), v.is_3d, v.accent_color))
+                            .collect();
+
+                        ui.columns(2, |cols| {
+                            cols[0].horizontal_wrapped(|ui| {
+                                ui.strong(format!("Open Files ({}/{})", matching_vols.len(), self.proc_volumes.len()));
+                                if ui.small_button("Add All").on_hover_text("Append matching open files in current list order").clicked() {
+                                    for (_, name, _, _) in &matching_vols {
+                                        self.anim_builder_frames.push(name.clone());
+                                    }
+                                }
+                                if ui.small_button("Add Sorted (A-Z)").on_hover_text("Append matching open files sorted naturally").clicked() {
+                                    let mut names: Vec<String> = matching_vols.iter().map(|(_, n, _, _)| n.clone()).collect();
+                                    names.sort_by(|a, b| Series4D::natural_cmp(a, b));
+                                    self.anim_builder_frames.extend(names);
+                                }
+                            });
+                            cols[0].add(
+                                egui::TextEdit::singleline(&mut self.anim_builder_search)
+                                    .desired_width(f32::INFINITY)
+                                    .hint_text("Filter files..."),
+                            );
+                            cols[0].separator();
+                            let left_h = (col_h - 24.0).max(96.0);
+                            egui::ScrollArea::both()
+                                .id_salt("anim_builder_open_files")
+                                .auto_shrink([false, false])
+                                .min_scrolled_height(left_h)
+                                .max_height(left_h)
+                                .show(&mut cols[0], |ui| {
+                                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                                    if matching_vols.is_empty() {
+                                        ui.label(RichText::new("No files match filter.").size(10.5).color(pal.text_muted));
+                                    } else {
+                                        for (_, vname, is_3d, accent) in &matching_vols {
+                                            ui.horizontal(|ui| {
+                                                let (add_r, add_resp) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::click());
+                                                let add_bg = if add_resp.hovered() { pal.active_bg } else { pal.btn_bg };
+                                                ui.painter().rect_filled(add_r, 3.0, add_bg);
+                                                paint_plus_icon(ui.painter(), add_r, pal.text_primary);
+                                                if add_resp.on_hover_text("Append as next frame").clicked() {
+                                                    self.anim_builder_frames.push(vname.clone());
+                                                }
+                                                let tag = if *is_3d { "3D" } else { "2D" };
+                                                let c = Color32::from_rgb(accent[0], accent[1], accent[2]);
+                                                ui.label(RichText::new(tag).size(10.0).strong().color(c));
+                                                ui.label(RichText::new(vname).size(11.0));
+                                            });
+                                        }
+                                    }
+                                });
+
+                            cols[1].horizontal_wrapped(|ui| {
+                                ui.strong(format!("Frames ({})", self.anim_builder_frames.len()));
+                                if !self.anim_builder_frames.is_empty() {
+                                    if ui.small_button("Sort A-Z").on_hover_text("Sort selected frames naturally").clicked() {
+                                        self.anim_builder_frames.sort_by(|a, b| Series4D::natural_cmp(a, b));
+                                    }
+                                    if ui.small_button("Reverse").clicked() {
+                                        self.anim_builder_frames.reverse();
+                                    }
+                                    if ui.small_button("Clear").clicked() {
+                                        self.anim_builder_frames.clear();
+                                    }
+                                }
+                            });
+                            cols[1].separator();
+                            egui::ScrollArea::both()
+                                .id_salt("anim_builder_frames")
+                                .auto_shrink([false, false])
+                                .min_scrolled_height(col_h)
+                                .max_height(col_h)
+                                .show(&mut cols[1], |ui| {
+                                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                                    if self.anim_builder_frames.is_empty() {
+                                        ui.label(RichText::new("Click + on open files to assemble frames in order.").size(10.5).color(pal.text_muted));
+                                    } else {
+                                        let mut move_up: Option<usize> = None;
+                                        let mut move_dn: Option<usize> = None;
+                                        let mut rem: Option<usize> = None;
+                                        let total_f = self.anim_builder_frames.len();
+                                        let idx_digits = total_f.to_string().len().max(2);
+                                        let idx_w = 10.0 + (idx_digits as f32) * 7.0;
+                                        let disabled_fg = Color32::from_rgb(185, 192, 204);
+                                        for (fi, fname) in self.anim_builder_frames.iter().enumerate() {
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 3.0;
+                                                let (num_r, _) = ui.allocate_exact_size(Vec2::new(idx_w, 16.0), egui::Sense::hover());
+                                                ui.painter().text(
+                                                    num_r.left_center(),
+                                                    egui::Align2::LEFT_CENTER,
+                                                    format!("#{}", fi + 1),
+                                                    FontId::monospace(10.0),
+                                                    pal.text_muted,
+                                                );
+
+                                                let (up_r, up_resp) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::click());
+                                                let can_up = fi > 0;
+                                                let up_bg = if can_up && up_resp.hovered() { pal.active_bg } else { pal.btn_bg };
+                                                ui.painter().rect_filled(up_r, 3.0, up_bg);
+                                                paint_arrow_up_icon(ui.painter(), up_r, if can_up { pal.text_primary } else { disabled_fg });
+                                                if up_resp.on_hover_text("Move frame up").clicked() && can_up {
+                                                    move_up = Some(fi);
+                                                }
+
+                                                let (dn_r, dn_resp) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::click());
+                                                let can_dn = fi + 1 < total_f;
+                                                let dn_bg = if can_dn && dn_resp.hovered() { pal.active_bg } else { pal.btn_bg };
+                                                ui.painter().rect_filled(dn_r, 3.0, dn_bg);
+                                                paint_arrow_down_icon(ui.painter(), dn_r, if can_dn { pal.text_primary } else { disabled_fg });
+                                                if dn_resp.on_hover_text("Move frame down").clicked() && can_dn {
+                                                    move_dn = Some(fi);
+                                                }
+
+                                                let (rm_r, rm_resp) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::click());
+                                                let rm_bg = if rm_resp.hovered() { Color32::from_rgb(248, 224, 224) } else { pal.btn_bg };
+                                                ui.painter().rect_filled(rm_r, 3.0, rm_bg);
+                                                paint_close_icon(ui.painter(), rm_r, pal.text_primary);
+                                                if rm_resp.on_hover_text("Remove frame from animation").clicked() {
+                                                    rem = Some(fi);
+                                                }
+
+                                                ui.label(RichText::new(fname).size(11.0));
+                                            });
+                                        }
+                                        if let Some(i) = move_up {
+                                            self.anim_builder_frames.swap(i, i - 1);
+                                        } else if let Some(i) = move_dn {
+                                            self.anim_builder_frames.swap(i, i + 1);
+                                        } else if let Some(i) = rem {
+                                            self.anim_builder_frames.remove(i);
+                                        }
+                                    }
+                                });
+                        });
+
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            let is_editing = self.anim_builder_editing.is_some();
+                            let can_save = self.anim_builder_frames.len() >= 2;
+                            let btn_lbl = if is_editing { "Save" } else { "Create" };
+                            if ui.add_enabled(can_save, egui::Button::new(btn_lbl)).clicked() {
+                                let raw_name = self.anim_builder_name.trim();
+                                let final_name = if raw_name.is_empty() {
+                                    format!("Anim_{}", self.series_4d.len() + 1)
+                                } else {
+                                    raw_name.to_string()
+                                };
+                                let mut s = Series4D::new(final_name.clone(), self.anim_builder_frames.clone());
+                                let vnames: Vec<String> = self.proc_volumes.iter().map(|v| v.name.clone()).collect();
+                                let vrefs: Vec<&str> = vnames.iter().map(|x| x.as_str()).collect();
+                                s.resolve(&vrefs);
+
+                                if let Some(old_name) = self.anim_builder_editing.take() {
+                                    if old_name != final_name {
+                                        self.series_4d.retain(|x| x.name != final_name);
+                                        for ws in &mut self.workspaces {
+                                            for w in &mut ws.windows {
+                                                for it in &mut w.items {
+                                                    if it.series_name.as_deref() == Some(old_name.as_str()) {
+                                                        it.series_name = Some(final_name.clone());
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if let Some(pos) = self.series_4d.iter().position(|x| x.name == old_name || x.name == final_name) {
+                                        self.series_4d[pos] = s.clone();
+                                    } else {
+                                        self.series_4d.push(s.clone());
+                                    }
+                                } else if let Some(pos) = self.series_4d.iter().position(|x| x.name == final_name) {
+                                    self.series_4d[pos] = s.clone();
+                                } else {
+                                    self.series_4d.push(s.clone());
+                                }
+
+                                self.resolve_series_4d();
+                                for ws in &mut self.workspaces {
+                                    for w in &mut ws.windows {
+                                        if w.items.iter().any(|it| it.series_name.as_deref() == Some(final_name.as_str())) {
+                                            w.state_2d.invalidate_texture();
+                                        }
+                                    }
+                                }
+                                self.save_current_folder_config();
+                                self.anim_builder_frames.clear();
+                                self.anim_builder_search.clear();
+                                self.anim_builder_name = format!("Anim_{}", self.series_4d.len() + 1);
+                                self.status_msg = format!(
+                                    "Saved 4D animation '{}' ({} frames) — drag it from Project Objects to any window",
+                                    s.name,
+                                    s.frames.len()
+                                );
+                                close_now = true;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                close_now = true;
+                            }
+                            if !can_save {
+                                ui.label(RichText::new("Add at least 2 frames").size(10.5).color(pal.text_muted));
+                            }
+                            if let Some(ref orig_name) = self.anim_builder_editing.clone() {
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    let del_btn = egui::Button::new(
+                                        RichText::new("Delete").color(Color32::from_rgb(175, 35, 35)),
+                                    );
+                                    if ui.add(del_btn).on_hover_text("Delete this 4D animation (keeps SEG-Y files)").clicked() {
+                                        self.series_4d.retain(|x| x.name != *orig_name);
+                                        for ws in &mut self.workspaces {
+                                            for w in &mut ws.windows {
+                                                w.items.retain(|it| it.series_name.as_deref() != Some(orig_name.as_str()));
+                                                w.state_2d.invalidate_texture();
+                                            }
+                                        }
+                                        self.save_current_folder_config();
+                                        self.status_msg = format!("Deleted 4D animation '{orig_name}'");
+                                        close_now = true;
+                                    }
+                                });
+                            }
+                        });
+                    }
+                });
+            if close_now || !open {
+                self.show_anim_builder = false;
+                self.anim_builder_editing = None;
+            } else {
+                self.show_anim_builder = open;
+            }
+        }
+
+        // Configuration Integrity Warning Dialog
+        if let Some(warn_text) = self.config_warning.clone() {
+            let mut dismiss = false;
+            egui::Window::new("Config Integrity Warning")
+                .collapsible(false)
+                .resizable(true)
+                .default_width(440.0)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        let (wr, _) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
+                        let wcol = Color32::from_rgb(190, 75, 20);
+                        paint_warning_icon(ui.painter(), wr, wcol);
+                        ui.label(
+                            RichText::new("Workspace config check failed")
+                                .strong()
+                                .size(13.0)
+                                .color(wcol),
+                        );
+                    });
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(&warn_text).size(11.5).color(pal.text_primary));
+                    ui.add_space(10.0);
+                    if ui.button("OK (Use Fresh Workspace)").clicked() {
+                        dismiss = true;
+                    }
+                });
+            if dismiss {
+                self.config_warning = None;
+                self.save_current_folder_config();
+            }
+        }
+
         // Shortcuts Help Window
         if self.show_shortcuts {
             egui::Window::new("MacBook Trackpad Gestures & Shortcuts")
@@ -3176,7 +4216,7 @@ impl eframe::App for GViewerApp {
                     ui.label(RichText::new(&self.status_msg).size(11.0).color(pal.text_primary));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
-                            RichText::new("Trc= —   T= —   Amp= —")
+                            RichText::new("Trc= —   Z= —   Amp= —")
                                 .size(11.0)
                                 .color(pal.text_muted),
                         );
@@ -3189,6 +4229,7 @@ impl eframe::App for GViewerApp {
         let mut sync_2d_src: Option<(f32, f32, Vec2)> = None;
         let mut sync_3d_src: Option<(f32, f32, f32, Vec2)> = None;
         let mut link_slice_src: Option<(SliceAxis, usize, usize, usize, usize, Cube3DState)> = None;
+        let mut link_4d_src: Option<usize> = None;
 
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(pal.workspace_bg))
@@ -3327,6 +4368,7 @@ impl eframe::App for GViewerApp {
                                                     ui,
                                                     &mut ws.windows[wi],
                                                     &self.proc_volumes,
+                                                    &self.series_4d,
                                                     self.data_gen,
                                                     &mut self.active_win_id,
                                                     self.cmap,
@@ -3338,6 +4380,7 @@ impl eframe::App for GViewerApp {
                                                     &mut sync_2d_src,
                                                     &mut sync_3d_src,
                                                     &mut link_slice_src,
+                                                    &mut link_4d_src,
                                                     &mut self.confirm_remove_win_obj,
                                                     &dropped_os_files,
                                                     &mut os_drop_target_win,
@@ -3480,6 +4523,23 @@ impl eframe::App for GViewerApp {
                 }
             }
         }
+        if let Some(fidx) = link_4d_src {
+            let series_list = self.series_4d.clone();
+            for w in self.active_windows_mut() {
+                if w.linked {
+                    w.scrubber_4d.frame_idx = fidx;
+                    for it in &mut w.items {
+                        if let Some(ref sn) = it.series_name {
+                            if let Some(s) = series_list.iter().find(|s| &s.name == sn && !s.frames.is_empty()) {
+                                let fi = fidx.min(s.frames.len() - 1);
+                                it.vol_idx = s.frames[fi];
+                            }
+                        }
+                    }
+                    w.state_2d.invalidate_texture();
+                }
+            }
+        }
 
         // Confirmation dialog for removing an object from Window Objects
         if let Some((wid, item_idx, obj_name)) = self.confirm_remove_win_obj.clone() {
@@ -3525,7 +4585,19 @@ impl eframe::App for GViewerApp {
                 );
             }
         }
-        // Draw drag ghost & clear drag_vol_idx AFTER all viewports had a chance to handle drop
+        // Draw drag ghost & clear drag state AFTER all viewports had a chance to handle drop
+        if let Some(drag_series) = ctx.memory(|m| m.data.get_temp::<String>(egui::Id::new("drag_series_name"))) {
+            if let Some(pos) = ctx.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()).or(i.pointer.latest_pos())) {
+                let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("drag_ghost_4d")));
+                let g = painter.layout_no_wrap(format!("4D: {drag_series}"), FontId::proportional(11.5), Color32::WHITE);
+                let r = Rect::from_min_size(pos + Vec2::new(12.0, 12.0), g.size() + Vec2::new(12.0, 6.0));
+                painter.rect_filled(r, 4.0, Color32::from_rgb(130, 60, 200));
+                painter.galley(r.min + Vec2::new(6.0, 3.0), g, Color32::WHITE);
+            }
+            if ctx.input(|i| i.pointer.any_released()) {
+                ctx.memory_mut(|m| m.data.remove::<String>(egui::Id::new("drag_series_name")));
+            }
+        }
         if let Some(drag_idx) = ctx.memory(|m| m.data.get_temp::<usize>(egui::Id::new("drag_vol_idx"))) {
             if let Some(pos) = ctx.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()).or(i.pointer.latest_pos())) {
                 if let Some(v) = self.proc_volumes.get(drag_idx) {
@@ -3557,6 +4629,26 @@ fn main() -> eframe::Result<()> {
             if let Err(e) = demo.save_to_file(std::path::Path::new(&args[i + 1])) {
                 eprintln!("Failed to export demo SEG-Y: {e}");
                 std::process::exit(1);
+            }
+            return Ok(());
+        } else if args[i] == "--export-demo-4d" && i + 1 < args.len() {
+            let out_dir = std::path::Path::new(&args[i + 1]);
+            let count = args
+                .get(i + 2)
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(12)
+                .clamp(2, 100);
+            if let Err(e) = std::fs::create_dir_all(out_dir) {
+                eprintln!("Failed to create directory {}: {e}", out_dir.display());
+                std::process::exit(1);
+            }
+            for iter in 0..count {
+                let demo = SeismicVolume::generate_demo_4d_fwi_iteration(iter, count);
+                let p = out_dir.join(format!("vp_iter_{iter:03}.sgy"));
+                if let Err(e) = demo.save_to_file(&p) {
+                    eprintln!("Failed to export {}: {e}", p.display());
+                    std::process::exit(1);
+                }
             }
             return Ok(());
         } else if args[i] == "--screenshot" && i + 1 < args.len() {

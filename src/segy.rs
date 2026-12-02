@@ -334,7 +334,7 @@ impl SliceAxis {
         match self {
             SliceAxis::Inline => "Inline",
             SliceAxis::Crossline => "Crossline",
-            SliceAxis::TimeSlice => "Time Slice",
+            SliceAxis::TimeSlice => "Z Slice",
             SliceAxis::ArbitraryCut => "Arbitrary Cut",
         }
     }
@@ -552,7 +552,7 @@ impl SeismicVolume {
                     row_step_ms: self.dt_ms,
                     is_time_slice: false,
                     col_axis_title: "Crossline".to_string(),
-                    row_axis_title: "Time (ms)".to_string(),
+                    row_axis_title: "Z".to_string(),
                 }
             }
             SliceAxis::Crossline => {
@@ -583,7 +583,7 @@ impl SeismicVolume {
                     row_step_ms: self.dt_ms,
                     is_time_slice: false,
                     col_axis_title: "Inline".to_string(),
-                    row_axis_title: "Time (ms)".to_string(),
+                    row_axis_title: "Z".to_string(),
                 }
             }
             SliceAxis::TimeSlice => {
@@ -671,7 +671,7 @@ impl SeismicVolume {
                     row_step_ms: self.dt_ms,
                     is_time_slice: false,
                     col_axis_title: "Cut Trace".to_string(),
-                    row_axis_title: "Time (ms)".to_string(),
+                    row_axis_title: "Z".to_string(),
                 }
             }
         }
@@ -1068,5 +1068,185 @@ impl SeismicVolume {
         };
         vol.recompute_stats();
         vol
+    }
+
+    /// Generate a 3D FWI velocity-model iteration (`vp_iter_{iter:03}.sgy`) showing convergence from
+    /// a smooth starting gradient toward sharp 3D sedimentary layers, fault, salt dome, and gas pocket.
+    pub fn generate_demo_4d_fwi_iteration(iter: usize, total_iters: usize) -> Self {
+        let nx = 32usize;
+        let ny = 32usize;
+        let nz = 128usize;
+        let dt_ms = 2.0f32;
+        let n_traces = nx * ny;
+        let mut samples = vec![0.0f32; n_traces * nz];
+        let mut trace_headers = Vec::with_capacity(n_traces);
+
+        let p = if total_iters <= 1 {
+            1.0
+        } else {
+            (iter as f32 / (total_iters - 1) as f32).clamp(0.0, 1.0)
+        };
+        let p_smooth = p * p * (3.0 - 2.0 * p);
+        let smooth_k = 0.25 + 3.75 * p_smooth;
+        let ripple_amp = (1.0 - p) * 140.0;
+
+        let mut seq = 1i32;
+        for ix in 0..nx {
+            let u = ix as f32 / (nx - 1).max(1) as f32;
+            for iy in 0..ny {
+                let v = iy as f32 / (ny - 1).max(1) as f32;
+                let ti = ix * ny + iy;
+                let base = ti * nz;
+
+                // 3D salt dome center slightly shifting & sharpening across FWI iterations
+                let salt_u = u - (0.56 - 0.04 * (1.0 - p));
+                let salt_v = v - 0.52;
+                let salt_r2 = (salt_u * salt_u) / (0.045 - 0.018 * p_smooth)
+                    + (salt_v * salt_v) / (0.055 - 0.020 * p_smooth);
+                let salt_top = 0.42 + 0.14 * salt_r2 + 0.04 * (1.0 - p_smooth);
+
+                // Dipping fault plane across (u, v)
+                let fault_signed = (u + 0.35 * v - 0.58) * smooth_k * 8.0;
+                let fault_step = 0.5 * (1.0 + fault_signed.tanh());
+                let fold = -0.05 * (-((u - 0.40).powi(2) + (v - 0.48).powi(2)) / 0.08).exp();
+
+                // Low-velocity gas reservoir pocket beneath crest at (0.36, 0.46, z=0.44)
+                let res_d2 = ((u - 0.36) / 0.14).powi(2) + ((v - 0.46) / 0.16).powi(2);
+
+                for iz in 0..nz {
+                    let zn = iz as f32 / (nz - 1) as f32;
+                    let mut vp = 1550.0 + 2250.0 * zn;
+
+                    // Sedimentary velocity steps sharpening across iterations
+                    let z1 = 0.24 + 0.04 * u + fold * 0.5;
+                    let z2 = 0.48 + 0.06 * fault_step + fold;
+                    let z3 = 0.72 + 0.08 * fault_step + 0.03 * v;
+
+                    let step1 = 0.5 * (1.0 + ((zn - z1) * 14.0 * smooth_k).tanh());
+                    let step2 = 0.5 * (1.0 + ((zn - z2) * 16.0 * smooth_k).tanh());
+                    let step3 = 0.5 * (1.0 + ((zn - z3) * 14.0 * smooth_k).tanh());
+                    vp += p_smooth * (280.0 * step1 + 420.0 * step2 + 340.0 * step3);
+
+                    // 3D Salt dome high-velocity intrusion
+                    let salt_mask = 0.5 * (1.0 + ((zn - salt_top) * 18.0 * smooth_k).tanh());
+                    let salt_lat = (-salt_r2 * (0.8 + 1.2 * p_smooth)).exp();
+                    vp += (0.25 + 0.75 * p_smooth) * 1450.0 * salt_mask * salt_lat;
+
+                    // 3D Reservoir low-velocity zone focusing in later iterations
+                    let res_z = (-((zn - (0.43 + fold)) / (0.09 - 0.045 * p_smooth)).powi(2)).exp();
+                    vp -= p_smooth * 780.0 * (-res_d2 * (0.7 + 1.1 * p_smooth)).exp() * res_z;
+
+                    // Decaying early-iteration migration / FWI gradient ripples
+                    let ripple = ripple_amp
+                        * (zn * 22.0 + u * 9.0 + p * 2.0).sin()
+                        * (v * 7.0 - zn * 8.0).cos();
+                    samples[base + iz] = (vp + ripple).clamp(1450.0, 5200.0);
+                }
+
+                let il = 100 + ix as i32;
+                let xl = 200 + iy as i32;
+                let cdp_x = 460_000 + (ix as i32) * 25;
+                let cdp_y = 6_140_000 + (iy as i32) * 25;
+                let mut th = TraceHeader {
+                    trace_seq_line: seq,
+                    trace_seq_file: seq,
+                    field_record: 1000 + ix as i32,
+                    trace_number: iy as i32 + 1,
+                    cdp: seq,
+                    cdp_trace: 1,
+                    trace_id_code: 1,
+                    offset: 0,
+                    receiver_elev: 0,
+                    source_elev: 0,
+                    coord_scalar: 1,
+                    source_x: cdp_x,
+                    source_y: cdp_y,
+                    group_x: cdp_x,
+                    group_y: cdp_y,
+                    delay_recording_ms: 0,
+                    sample_count: nz as i16,
+                    sample_interval_us: (dt_ms * 1000.0) as i16,
+                    cdp_x,
+                    cdp_y,
+                    inline_no: il,
+                    crossline_no: xl,
+                    raw: [0u8; 240],
+                };
+                th.sync_to_raw();
+                trace_headers.push(th);
+                seq += 1;
+            }
+        }
+
+        let mut bin_header = BinaryHeader::default();
+        bin_header.sample_interval_us = 2000;
+        bin_header.samples_per_trace = nz as i16;
+        bin_header.sync_to_raw();
+
+        let ebcdic_text = format!(
+            "C 1 CLIENT: VISCOPUPPYVIEWER              SURVEY: 4D FWI VELOCITY EVOLUTION\n\
+             C 2 ITERATION {:03}/{:03}                   MODEL: VP (M/S) IEEE FLOAT\n\
+             C 3 GRID: {} IL x {} XL x {} SAMPLES      DT: {:.1} MS",
+            iter,
+            total_iters.saturating_sub(1),
+            nx,
+            ny,
+            nz,
+            dt_ms
+        );
+
+        let mut vol = Self {
+            name: format!("vp_iter_{iter:03}.sgy"),
+            file_path: None,
+            ebcdic_text,
+            bin_header,
+            trace_headers,
+            samples,
+            n_traces,
+            nz,
+            nx,
+            ny,
+            inline_values: Vec::new(),
+            xline_values: Vec::new(),
+            grid: Vec::new(),
+            dt_ms,
+            t0_ms: 0.0,
+            is_3d: true,
+            min_amp: 1450.0,
+            max_amp: 5200.0,
+            rms_amp: 2800.0,
+            gain: 1.0,
+            custom_clip: false,
+            clip_min: 1450.0,
+            clip_max: 5200.0,
+            visible: true,
+            accent_color: [0x1E, 0x88, 0xE5],
+        };
+        vol.build_grid();
+        vol.recompute_stats();
+        vol
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn demo_4d_fwi_iteration_evolves_across_frames() {
+        let v0 = SeismicVolume::generate_demo_4d_fwi_iteration(0, 12);
+        let v11 = SeismicVolume::generate_demo_4d_fwi_iteration(11, 12);
+        assert_eq!(v0.name, "vp_iter_000.sgy");
+        assert_eq!(v11.name, "vp_iter_011.sgy");
+        assert!(v0.is_3d && v11.is_3d);
+        assert_eq!((v0.nx, v0.ny, v0.nz), (32, 32, 128));
+        assert!(v0.min_amp >= 1400.0 && v11.max_amp <= 5200.0);
+        let max_diff = v0
+            .samples
+            .iter()
+            .zip(v11.samples.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(max_diff > 400.0, "expected substantial FWI velocity evolution: {max_diff}");
     }
 }

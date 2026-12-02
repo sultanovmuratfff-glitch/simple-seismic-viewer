@@ -11,6 +11,7 @@ const CONFIG_VERSION: &str = "VISCOPUPPY_CONFIG_V2";
 #[derive(Clone, Debug)]
 pub struct SavedWindowObject {
     pub file_name: String,
+    pub series_name: Option<String>,
     pub visible: bool,
     pub gain: f32,
     pub custom_clip: bool,
@@ -24,6 +25,12 @@ pub struct SavedWindowObject {
     pub show_color: bool,
     pub show_wiggle: bool,
     pub reversed_polarity: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedSeries4D {
+    pub name: String,
+    pub frame_names: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -70,6 +77,7 @@ pub struct SavedWorkspace {
 #[derive(Clone, Debug)]
 pub struct FolderConfig {
     pub active_workspace: usize,
+    pub series_4d: Vec<SavedSeries4D>,
     pub workspaces: Vec<SavedWorkspace>,
 }
 
@@ -239,26 +247,62 @@ fn join_floats(vals: &[f32]) -> String {
     vals.iter().map(|v| format!("{v:.4}")).collect::<Vec<_>>().join(",")
 }
 
-fn parse_floats(s: &str, count: usize) -> Vec<f32> {
-    let mut out: Vec<f32> = s
-        .split(',')
-        .filter_map(|p| p.parse::<f32>().ok())
-        .filter(|v| v.is_finite())
-        .map(|v| v.max(0.05))
-        .collect();
-    out.resize(count, 1.0);
-    out
+fn parse_bool_strict(s: &str, line_no: usize, field: &str) -> Result<bool, String> {
+    match s {
+        "0" => Ok(false),
+        "1" => Ok(true),
+        _ => Err(format!("Line {line_no}: invalid boolean '{s}' for {field}")),
+    }
+}
+
+fn parse_f32_finite(s: &str, line_no: usize, field: &str) -> Result<f32, String> {
+    let v = s
+        .parse::<f32>()
+        .map_err(|_| format!("Line {line_no}: invalid float '{s}' for {field}"))?;
+    if !v.is_finite() {
+        return Err(format!("Line {line_no}: non-finite float '{s}' for {field}"));
+    }
+    Ok(v)
+}
+
+fn parse_floats_strict(s: &str, count: usize, line_no: usize, field: &str) -> Result<Vec<f32>, String> {
+    let parts: Vec<&str> = s.split(',').collect();
+    if parts.len() != count {
+        return Err(format!(
+            "Line {line_no}: expected {count} values for {field}, found {}",
+            parts.len()
+        ));
+    }
+    let mut out = Vec::with_capacity(count);
+    for p in parts {
+        let v = parse_f32_finite(p, line_no, field)?;
+        if v <= 0.0 {
+            return Err(format!("Line {line_no}: {field} weight must be positive (got {v})"));
+        }
+        out.push(v.max(0.05));
+    }
+    Ok(out)
 }
 
 impl AppConfig {
-    pub fn load() -> Self {
+    pub fn load_checked() -> Result<Self, String> {
         let Some(path) = native_config_path() else {
-            return Self::default();
+            return Ok(Self::default());
         };
-        let Ok(text) = fs::read_to_string(&path) else {
-            return Self::default();
-        };
-        Self::parse(&text).unwrap_or_default()
+        match fs::read_to_string(&path) {
+            Ok(text) => Self::parse_strict(&text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(format!("Cannot read config {}: {e}", path.display())),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn load() -> Self {
+        Self::load_checked().unwrap_or_default()
+    }
+
+    pub fn serialize_to_string(&self) -> String {
+        self.serialize()
     }
 
     pub fn save(&self) {
@@ -278,6 +322,53 @@ impl AppConfig {
             .into_owned()
     }
 
+    pub fn validate_folder_config(fcfg: &FolderConfig) -> Result<(), String> {
+        if fcfg.workspaces.is_empty() || fcfg.workspaces.len() > 15 {
+            return Err(format!(
+                "Invalid workspace count {} (expected 1..=15)",
+                fcfg.workspaces.len()
+            ));
+        }
+        if fcfg.active_workspace >= fcfg.workspaces.len() {
+            return Err(format!(
+                "Active workspace index {} out of range ({} workspaces)",
+                fcfg.active_workspace,
+                fcfg.workspaces.len()
+            ));
+        }
+        for (wi, ws) in fcfg.workspaces.iter().enumerate() {
+            if !(1..=20).contains(&ws.rows) || !(1..=20).contains(&ws.cols) {
+                return Err(format!(
+                    "Workspace {} has invalid grid {}x{}",
+                    wi + 1,
+                    ws.rows,
+                    ws.cols
+                ));
+            }
+            if ws.col_weights.len() != ws.cols || ws.col_weights.iter().any(|v| !v.is_finite() || *v <= 0.0) {
+                return Err(format!("Workspace {} has corrupted column weights", wi + 1));
+            }
+            if ws.row_weights.len() != ws.rows || ws.row_weights.iter().any(|v| !v.is_finite() || *v <= 0.0) {
+                return Err(format!("Workspace {} has corrupted row weights", wi + 1));
+            }
+            if ws.windows.is_empty() || ws.windows.len() > ws.rows * ws.cols {
+                return Err(format!(
+                    "Workspace {} has invalid window count {} for {}x{} grid",
+                    wi + 1,
+                    ws.windows.len(),
+                    ws.rows,
+                    ws.cols
+                ));
+            }
+        }
+        for s in &fcfg.series_4d {
+            if s.name.trim().is_empty() {
+                return Err("4D animation has an empty name".to_string());
+            }
+        }
+        Ok(())
+    }
+
     fn serialize(&self) -> String {
         let mut out = String::new();
         out.push_str(CONFIG_VERSION);
@@ -286,8 +377,20 @@ impl AppConfig {
         if let Some(lf) = &self.last_folder {
             out.push_str(&format!("LAST_FOLDER|{}\n", escape_field(lf)));
         }
-        for (fkey, fcfg) in &self.folders {
+        let mut folder_keys: Vec<&String> = self.folders.keys().collect();
+        folder_keys.sort();
+        for fkey in folder_keys {
+            let fcfg = &self.folders[fkey];
             out.push_str(&format!("FOLDER|{}|{}\n", escape_field(fkey), fcfg.active_workspace));
+            for s in &fcfg.series_4d {
+                let mut row = format!("ANIM4D|{}|{}", escape_field(&s.name), s.frame_names.len());
+                for fnm in &s.frame_names {
+                    row.push('|');
+                    row.push_str(&escape_field(fnm));
+                }
+                row.push('\n');
+                out.push_str(&row);
+            }
             for (wi, ws) in fcfg.workspaces.iter().enumerate() {
                 out.push_str(&format!(
                     "WS|{}|{}|{}|{}|{}\n",
@@ -342,7 +445,7 @@ impl AppConfig {
                     ));
                     for item in &win.items {
                         out.push_str(&format!(
-                            "OBJ|{}|{}|{:.4}|{}|{:.4}|{:.4}|{}|{:.2}|{}|{}|{}|{}|{}|{:.2}\n",
+                            "OBJ|{}|{}|{:.4}|{}|{:.4}|{:.4}|{}|{:.2}|{}|{}|{}|{}|{}|{:.2}|{}\n",
                             escape_field(&item.file_name),
                             if item.visible { 1 } else { 0 },
                             item.gain,
@@ -357,6 +460,7 @@ impl AppConfig {
                             if item.reversed_polarity { 1 } else { 0 },
                             clip_mode_to_u8(item.clip_mode),
                             item.clip_percentile,
+                            escape_field(item.series_name.as_deref().unwrap_or("")),
                         ));
                     }
                 }
@@ -365,41 +469,84 @@ impl AppConfig {
         out
     }
 
+    #[allow(dead_code)]
     fn parse(text: &str) -> Option<Self> {
-        let mut lines = text.lines();
-        if lines.next()?.trim() != CONFIG_VERSION {
-            return None;
+        Self::parse_strict(text).ok()
+    }
+
+    pub fn parse_strict(text: &str) -> Result<Self, String> {
+        let mut lines = text.lines().enumerate();
+        let first = loop {
+            match lines.next() {
+                Some((_, l)) if l.trim().is_empty() => continue,
+                Some((idx, l)) => break (idx + 1, l.trim()),
+                None => return Err("Config file is empty".to_string()),
+            }
+        };
+        if first.1 != CONFIG_VERSION {
+            return Err(format!(
+                "Line {}: unsupported config header '{}' (expected '{}')",
+                first.0, first.1, CONFIG_VERSION
+            ));
         }
+
         let mut cfg = Self::default();
         let mut cur_folder: Option<String> = None;
         let mut cur_ws: Option<usize> = None;
         let mut cur_win: Option<usize> = None;
 
-        for line in lines {
+        for (raw_idx, line) in lines {
+            let line_no = raw_idx + 1;
+            if line.trim().is_empty() {
+                continue;
+            }
             let parts: Vec<&str> = line.split('|').collect();
-            match parts.first().copied() {
-                Some("THEME") => {}
-                Some("SIDEBAR") if parts.len() >= 3 => {
-                    cfg.show_sidebar = parts[1] == "1";
-                    let sw = parts[2].parse::<f32>().ok()?;
-                    if !sw.is_finite() {
-                        return None;
+            let tag = parts.first().copied().unwrap_or("");
+            match tag {
+                "THEME" => {
+                    if parts.len() != 2 {
+                        return Err(format!("Line {line_no}: invalid THEME record"));
+                    }
+                }
+                "SIDEBAR" => {
+                    if parts.len() != 3 {
+                        return Err(format!("Line {line_no}: invalid SIDEBAR record"));
+                    }
+                    cfg.show_sidebar = parse_bool_strict(parts[1], line_no, "SIDEBAR.visible")?;
+                    let sw = parse_f32_finite(parts[2], line_no, "SIDEBAR.width")?;
+                    if sw <= 0.0 {
+                        return Err(format!("Line {line_no}: SIDEBAR width must be positive"));
                     }
                     cfg.sidebar_width = sw.max(100.0);
                 }
-                Some("LAST_FOLDER") if parts.len() >= 2 => {
+                "LAST_FOLDER" => {
+                    if parts.len() != 2 {
+                        return Err(format!("Line {line_no}: invalid LAST_FOLDER record"));
+                    }
                     let f = unescape_field(parts[1]);
                     if !f.is_empty() {
                         cfg.last_folder = Some(f);
                     }
                 }
-                Some("FOLDER") if parts.len() >= 3 => {
+                "FOLDER" => {
+                    if parts.len() != 3 {
+                        return Err(format!("Line {line_no}: invalid FOLDER record"));
+                    }
                     let fkey = unescape_field(parts[1]);
-                    let active_ws = parts[2].parse::<usize>().ok()?.min(14);
+                    if fkey.is_empty() {
+                        return Err(format!("Line {line_no}: empty FOLDER path"));
+                    }
+                    let active_ws = parts[2]
+                        .parse::<usize>()
+                        .map_err(|_| format!("Line {line_no}: invalid active_workspace '{}'", parts[2]))?;
+                    if active_ws >= 15 {
+                        return Err(format!("Line {line_no}: active_workspace {active_ws} out of range 0..14"));
+                    }
                     cfg.folders.insert(
                         fkey.clone(),
                         FolderConfig {
                             active_workspace: active_ws,
+                            series_4d: Vec::new(),
                             workspaces: Vec::new(),
                         },
                     );
@@ -407,13 +554,61 @@ impl AppConfig {
                     cur_ws = None;
                     cur_win = None;
                 }
-                Some("WS") if parts.len() >= 6 => {
-                    let fk = cur_folder.as_ref()?;
-                    let fcfg = cfg.folders.get_mut(fk)?;
-                    let rows = parts[2].parse::<usize>().ok()?.clamp(1, 20);
-                    let cols = parts[3].parse::<usize>().ok()?.clamp(1, 20);
-                    let col_weights = parse_floats(parts[4], cols);
-                    let row_weights = parse_floats(parts[5], rows);
+                "ANIM4D" => {
+                    if parts.len() < 3 {
+                        return Err(format!("Line {line_no}: invalid ANIM4D record"));
+                    }
+                    let fk = cur_folder
+                        .as_ref()
+                        .ok_or_else(|| format!("Line {line_no}: ANIM4D appears outside FOLDER"))?;
+                    let fcfg = cfg
+                        .folders
+                        .get_mut(fk)
+                        .ok_or_else(|| format!("Line {line_no}: missing parent FOLDER"))?;
+                    let name = unescape_field(parts[1]);
+                    if name.trim().is_empty() {
+                        return Err(format!("Line {line_no}: ANIM4D has empty name"));
+                    }
+                    let count = parts[2]
+                        .parse::<usize>()
+                        .map_err(|_| format!("Line {line_no}: invalid ANIM4D count '{}'", parts[2]))?;
+                    if parts.len() != 3 + count {
+                        return Err(format!(
+                            "Line {line_no}: ANIM4D count mismatch (expected {count} frames, got {})",
+                            parts.len().saturating_sub(3)
+                        ));
+                    }
+                    let frame_names = parts[3..].iter().map(|p| unescape_field(p)).collect();
+                    fcfg.series_4d.push(SavedSeries4D { name, frame_names });
+                }
+                "WS" => {
+                    if parts.len() != 6 {
+                        return Err(format!("Line {line_no}: invalid WS record"));
+                    }
+                    let fk = cur_folder
+                        .as_ref()
+                        .ok_or_else(|| format!("Line {line_no}: WS appears outside FOLDER"))?;
+                    let fcfg = cfg
+                        .folders
+                        .get_mut(fk)
+                        .ok_or_else(|| format!("Line {line_no}: missing parent FOLDER"))?;
+                    let _wi = parts[1]
+                        .parse::<usize>()
+                        .map_err(|_| format!("Line {line_no}: invalid WS index"))?;
+                    let rows = parts[2]
+                        .parse::<usize>()
+                        .map_err(|_| format!("Line {line_no}: invalid WS rows '{}'", parts[2]))?;
+                    let cols = parts[3]
+                        .parse::<usize>()
+                        .map_err(|_| format!("Line {line_no}: invalid WS cols '{}'", parts[3]))?;
+                    if !(1..=20).contains(&rows) || !(1..=20).contains(&cols) {
+                        return Err(format!("Line {line_no}: WS grid {rows}x{cols} out of range 1..=20"));
+                    }
+                    let col_weights = parse_floats_strict(parts[4], cols, line_no, "WS.col_weights")?;
+                    let row_weights = parse_floats_strict(parts[5], rows, line_no, "WS.row_weights")?;
+                    if fcfg.workspaces.len() >= 15 {
+                        return Err(format!("Line {line_no}: too many workspaces in folder"));
+                    }
                     fcfg.workspaces.push(SavedWorkspace {
                         rows,
                         cols,
@@ -424,94 +619,163 @@ impl AppConfig {
                     cur_ws = Some(fcfg.workspaces.len() - 1);
                     cur_win = None;
                 }
-                Some("WIN") if parts.len() >= 31 => {
-                    let fk = cur_folder.as_ref()?;
-                    let ws_idx = cur_ws?;
-                    let ws = cfg.folders.get_mut(fk)?.workspaces.get_mut(ws_idx)?;
+                "WIN" => {
+                    if parts.len() < 31 || parts.len() > 40 {
+                        return Err(format!("Line {line_no}: invalid WIN field count {}", parts.len()));
+                    }
+                    let fk = cur_folder
+                        .as_ref()
+                        .ok_or_else(|| format!("Line {line_no}: WIN appears outside FOLDER"))?;
+                    let ws_idx = cur_ws.ok_or_else(|| format!("Line {line_no}: WIN appears outside WS"))?;
+                    let ws = cfg
+                        .folders
+                        .get_mut(fk)
+                        .and_then(|f| f.workspaces.get_mut(ws_idx))
+                        .ok_or_else(|| format!("Line {line_no}: missing parent WS"))?;
+                    let _wini = parts[1]
+                        .parse::<usize>()
+                        .map_err(|_| format!("Line {line_no}: invalid WIN index"))?;
                     let mut st3 = Cube3DState::default();
-                    st3.yaw_deg = parts[19].parse::<f32>().ok()?;
-                    st3.pitch_deg = parts[20].parse::<f32>().ok()?;
-                    st3.zoom = parts[21].parse::<f32>().ok()?;
-                    st3.show_box = parts[22] == "1";
-                    st3.show_cut = parts[23] == "1";
-                    st3.show_inline = parts[24] == "1";
-                    st3.show_xline = parts[25] == "1";
-                    st3.show_time = parts[26] == "1";
-                    st3.cutaway_mode = parts[27] == "1";
-                    st3.cut_az_deg = parts[28].parse::<f32>().ok()?;
-                    st3.cut_dip_deg = parts[29].parse::<f32>().ok()?;
-                    st3.cut_offset = parts[30].parse::<f32>().ok()?;
+                    st3.yaw_deg = parse_f32_finite(parts[19], line_no, "WIN.yaw_deg")?;
+                    st3.pitch_deg = parse_f32_finite(parts[20], line_no, "WIN.pitch_deg")?;
+                    st3.zoom = parse_f32_finite(parts[21], line_no, "WIN.3d_zoom")?;
+                    st3.show_box = parse_bool_strict(parts[22], line_no, "WIN.show_box")?;
+                    st3.show_cut = parse_bool_strict(parts[23], line_no, "WIN.show_cut")?;
+                    st3.show_inline = parse_bool_strict(parts[24], line_no, "WIN.show_inline")?;
+                    st3.show_xline = parse_bool_strict(parts[25], line_no, "WIN.show_xline")?;
+                    st3.show_time = parse_bool_strict(parts[26], line_no, "WIN.show_time")?;
+                    st3.cutaway_mode = parse_bool_strict(parts[27], line_no, "WIN.cutaway_mode")?;
+                    st3.cut_az_deg = parse_f32_finite(parts[28], line_no, "WIN.cut_az_deg")?;
+                    st3.cut_dip_deg = parse_f32_finite(parts[29], line_no, "WIN.cut_dip_deg")?;
+                    st3.cut_offset = parse_f32_finite(parts[30], line_no, "WIN.cut_offset")?;
+                    let subpanel_w = parse_f32_finite(parts[4], line_no, "WIN.subpanel_w")?.max(80.0);
+                    let slice_step = parts[10]
+                        .parse::<usize>()
+                        .map_err(|_| format!("Line {line_no}: invalid WIN slice_step"))?
+                        .clamp(1, 50);
+                    let zoom_x = parse_f32_finite(parts[11], line_no, "WIN.zoom_x")?.max(0.05);
+                    let zoom_y = parse_f32_finite(parts[12], line_no, "WIN.zoom_y")?.max(0.05);
+                    let blend_alpha = if let Some(p) = parts.get(34) {
+                        parse_f32_finite(p, line_no, "WIN.blend_alpha")?.clamp(0.0, 1.0)
+                    } else {
+                        0.5
+                    };
+                    let blend_swipe_pos = if let Some(p) = parts.get(35) {
+                        parse_f32_finite(p, line_no, "WIN.blend_swipe_pos")?.clamp(0.02, 0.98)
+                    } else {
+                        0.5
+                    };
                     ws.windows.push(SavedWindow {
-                        render_3d: parts[2] == "1",
-                        show_subpanel: parts[3] == "1",
-                        subpanel_w: parts[4].parse::<f32>().ok().filter(|v| v.is_finite())?.max(80.0),
-                        linked: parts[5] == "1",
-                        slice_axis: u8_to_axis(parts[6].parse::<u8>().ok()?),
-                        inline_idx: parts[7].parse::<usize>().ok()?,
-                        xline_idx: parts[8].parse::<usize>().ok()?,
-                        time_idx: parts[9].parse::<usize>().ok()?,
-                        slice_step: parts[10].parse::<usize>().ok()?.clamp(1, 50),
-                        zoom_x: parts[11].parse::<f32>().ok().filter(|v| v.is_finite())?.max(0.05),
-                        zoom_y: parts[12].parse::<f32>().ok().filter(|v| v.is_finite())?.max(0.05),
-                        true_aspect_ratio: parts.get(31).map(|&p| p == "1").unwrap_or(false),
-                        show_colorbar: parts.get(32).map(|&p| p == "1").unwrap_or(true),
-                        cmap: u8_to_cmap(parts[13].parse::<u8>().ok()?),
-                        show_wiggle: parts[14] == "1",
-                        show_color: parts[15] == "1",
-                        show_timelines: parts[16] == "1",
-                        show_header_plot: parts[17] == "1",
-                        reversed_polarity: parts[18] == "1",
+                        render_3d: parse_bool_strict(parts[2], line_no, "WIN.render_3d")?,
+                        show_subpanel: parse_bool_strict(parts[3], line_no, "WIN.show_subpanel")?,
+                        subpanel_w,
+                        linked: parse_bool_strict(parts[5], line_no, "WIN.linked")?,
+                        slice_axis: u8_to_axis(
+                            parts[6]
+                                .parse::<u8>()
+                                .map_err(|_| format!("Line {line_no}: invalid WIN slice_axis"))?,
+                        ),
+                        inline_idx: parts[7]
+                            .parse::<usize>()
+                            .map_err(|_| format!("Line {line_no}: invalid WIN inline_idx"))?,
+                        xline_idx: parts[8]
+                            .parse::<usize>()
+                            .map_err(|_| format!("Line {line_no}: invalid WIN xline_idx"))?,
+                        time_idx: parts[9]
+                            .parse::<usize>()
+                            .map_err(|_| format!("Line {line_no}: invalid WIN time_idx"))?,
+                        slice_step,
+                        zoom_x,
+                        zoom_y,
+                        true_aspect_ratio: parts
+                            .get(31)
+                            .map(|&p| parse_bool_strict(p, line_no, "WIN.true_aspect_ratio"))
+                            .transpose()?
+                            .unwrap_or(false),
+                        show_colorbar: parts
+                            .get(32)
+                            .map(|&p| parse_bool_strict(p, line_no, "WIN.show_colorbar"))
+                            .transpose()?
+                            .unwrap_or(true),
+                        cmap: u8_to_cmap(
+                            parts[13]
+                                .parse::<u8>()
+                                .map_err(|_| format!("Line {line_no}: invalid WIN cmap"))?,
+                        ),
+                        show_wiggle: parse_bool_strict(parts[14], line_no, "WIN.show_wiggle")?,
+                        show_color: parse_bool_strict(parts[15], line_no, "WIN.show_color")?,
+                        show_timelines: parse_bool_strict(parts[16], line_no, "WIN.show_timelines")?,
+                        show_header_plot: parse_bool_strict(parts[17], line_no, "WIN.show_header_plot")?,
+                        reversed_polarity: parse_bool_strict(parts[18], line_no, "WIN.reversed_polarity")?,
                         blend_mode: parts
                             .get(33)
-                            .and_then(|p| p.parse::<u8>().ok())
-                            .map(u8_to_blend_mode)
+                            .map(|p| {
+                                p.parse::<u8>()
+                                    .map(u8_to_blend_mode)
+                                    .map_err(|_| format!("Line {line_no}: invalid WIN.blend_mode"))
+                            })
+                            .transpose()?
                             .unwrap_or(BlendMode::Alpha),
-                        blend_alpha: parts
-                            .get(34)
-                            .and_then(|p| p.parse::<f32>().ok())
-                            .filter(|v| v.is_finite())
-                            .map(|v| v.clamp(0.0, 1.0))
-                            .unwrap_or(0.5),
-                        blend_swipe_pos: parts
-                            .get(35)
-                            .and_then(|p| p.parse::<f32>().ok())
-                            .filter(|v| v.is_finite())
-                            .map(|v| v.clamp(0.02, 0.98))
-                            .unwrap_or(0.5),
-                        blend_swipe_vertical: parts.get(36).map(|&p| p == "1").unwrap_or(true),
+                        blend_alpha,
+                        blend_swipe_pos,
+                        blend_swipe_vertical: parts
+                            .get(36)
+                            .map(|&p| parse_bool_strict(p, line_no, "WIN.blend_swipe_vertical"))
+                            .transpose()?
+                            .unwrap_or(true),
                         blend_checker_cells: parts
                             .get(37)
-                            .and_then(|p| p.parse::<usize>().ok())
-                            .map(|v| v.clamp(2, 64))
+                            .map(|p| {
+                                p.parse::<usize>()
+                                    .map(|v| v.clamp(2, 64))
+                                    .map_err(|_| format!("Line {line_no}: invalid WIN.blend_checker_cells"))
+                            })
+                            .transpose()?
                             .unwrap_or(8),
                         blend_interleave_traces: parts
                             .get(38)
-                            .and_then(|p| p.parse::<usize>().ok())
-                            .map(|v| v.clamp(1, 500))
+                            .map(|p| {
+                                p.parse::<usize>()
+                                    .map(|v| v.clamp(1, 500))
+                                    .map_err(|_| format!("Line {line_no}: invalid WIN.blend_interleave_traces"))
+                            })
+                            .transpose()?
                             .unwrap_or(10),
-                        blend_invert: parts.get(39).map(|&p| p == "1").unwrap_or(false),
+                        blend_invert: parts
+                            .get(39)
+                            .map(|&p| parse_bool_strict(p, line_no, "WIN.blend_invert"))
+                            .transpose()?
+                            .unwrap_or(false),
                         state_3d: st3,
                         items: Vec::new(),
                     });
                     cur_win = Some(ws.windows.len() - 1);
                 }
-                Some("OBJ") if parts.len() >= 9 => {
-                    let fk = cur_folder.as_ref()?;
-                    let ws_idx = cur_ws?;
-                    let win_idx = cur_win?;
+                "OBJ" => {
+                    if !matches!(parts.len(), 9 | 13 | 15 | 16) {
+                        return Err(format!("Line {line_no}: invalid OBJ field count {}", parts.len()));
+                    }
+                    let fk = cur_folder
+                        .as_ref()
+                        .ok_or_else(|| format!("Line {line_no}: OBJ appears outside FOLDER"))?;
+                    let ws_idx = cur_ws.ok_or_else(|| format!("Line {line_no}: OBJ appears outside WS"))?;
+                    let win_idx = cur_win.ok_or_else(|| format!("Line {line_no}: OBJ appears outside WIN"))?;
                     let win = cfg
                         .folders
-                        .get_mut(fk)?
-                        .workspaces
-                        .get_mut(ws_idx)?
-                        .windows
-                        .get_mut(win_idx)?;
+                        .get_mut(fk)
+                        .and_then(|f| f.workspaces.get_mut(ws_idx))
+                        .and_then(|w| w.windows.get_mut(win_idx))
+                        .ok_or_else(|| format!("Line {line_no}: missing parent WIN"))?;
                     let (cmap, show_color, show_wiggle, reversed_polarity) = if parts.len() >= 13 {
                         (
-                            u8_to_cmap(parts[9].parse::<u8>().ok()?),
-                            parts[10] == "1",
-                            parts[11] == "1",
-                            parts[12] == "1",
+                            u8_to_cmap(
+                                parts[9]
+                                    .parse::<u8>()
+                                    .map_err(|_| format!("Line {line_no}: invalid OBJ.cmap"))?,
+                            ),
+                            parse_bool_strict(parts[10], line_no, "OBJ.show_color")?,
+                            parse_bool_strict(parts[11], line_no, "OBJ.show_wiggle")?,
+                            parse_bool_strict(parts[12], line_no, "OBJ.reversed_polarity")?,
                         )
                     } else {
                         (
@@ -521,16 +785,15 @@ impl AppConfig {
                             win.reversed_polarity,
                         )
                     };
-                    let custom_clip_legacy = parts[4] == "1";
+                    let custom_clip_legacy = parse_bool_strict(parts[4], line_no, "OBJ.custom_clip")?;
                     let (clip_mode, clip_percentile) = if parts.len() >= 15 {
                         (
-                            u8_to_clip_mode(parts[13].parse::<u8>().ok()?),
-                            parts[14]
-                                .parse::<f32>()
-                                .ok()
-                                .filter(|v| v.is_finite())
-                                .unwrap_or(99.0)
-                                .clamp(50.0, 100.0),
+                            u8_to_clip_mode(
+                                parts[13]
+                                    .parse::<u8>()
+                                    .map_err(|_| format!("Line {line_no}: invalid OBJ.clip_mode"))?,
+                            ),
+                            parse_f32_finite(parts[14], line_no, "OBJ.clip_percentile")?.clamp(50.0, 100.0),
                         )
                     } else {
                         (
@@ -542,27 +805,40 @@ impl AppConfig {
                             99.0,
                         )
                     };
+                    let series_name = parts
+                        .get(15)
+                        .map(|p| unescape_field(p))
+                        .filter(|s| !s.is_empty());
                     win.items.push(SavedWindowObject {
                         file_name: unescape_field(parts[1]),
-                        visible: parts[2] == "1",
-                        gain: parts[3].parse::<f32>().ok()?,
+                        series_name,
+                        visible: parse_bool_strict(parts[2], line_no, "OBJ.visible")?,
+                        gain: parse_f32_finite(parts[3], line_no, "OBJ.gain")?,
                         custom_clip: custom_clip_legacy,
                         clip_mode,
                         clip_percentile,
-                        clip_min: parts[5].parse::<f32>().ok()?,
-                        clip_max: parts[6].parse::<f32>().ok()?,
-                        agc_enabled: parts[7] == "1",
-                        agc_win_ms: parts[8].parse::<f32>().ok()?.clamp(20.0, 1000.0),
+                        clip_min: parse_f32_finite(parts[5], line_no, "OBJ.clip_min")?,
+                        clip_max: parse_f32_finite(parts[6], line_no, "OBJ.clip_max")?,
+                        agc_enabled: parse_bool_strict(parts[7], line_no, "OBJ.agc_enabled")?,
+                        agc_win_ms: parse_f32_finite(parts[8], line_no, "OBJ.agc_win_ms")?.clamp(20.0, 1000.0),
                         cmap,
                         show_color,
                         show_wiggle,
                         reversed_polarity,
                     });
                 }
-                _ => {}
+                other => {
+                    return Err(format!("Line {line_no}: unknown config record tag '{other}'"));
+                }
             }
         }
-        Some(cfg)
+
+        for (fkey, fcfg) in &cfg.folders {
+            if let Err(e) = Self::validate_folder_config(fcfg) {
+                return Err(format!("Folder '{fkey}': {e}"));
+            }
+        }
+        Ok(cfg)
     }
 }
 
@@ -607,6 +883,7 @@ mod tests {
     fn round_trip_per_object_display_settings() {
         let obj1 = SavedWindowObject {
             file_name: "vp_model.sgy".to_string(),
+            series_name: None,
             visible: true,
             gain: 1.0,
             custom_clip: false,
@@ -623,6 +900,7 @@ mod tests {
         };
         let obj2 = SavedWindowObject {
             file_name: "rtm_image.sgy".to_string(),
+            series_name: None,
             visible: false,
             gain: 2.5,
             custom_clip: true,
@@ -643,6 +921,7 @@ mod tests {
             "/tmp/test_proj".to_string(),
             FolderConfig {
                 active_workspace: 0,
+                series_4d: Vec::new(),
                 workspaces: vec![SavedWorkspace {
                     rows: 1,
                     cols: 2,
@@ -725,6 +1004,7 @@ OBJ|legacy_data.sgy|1|1.0000|0|-1.0000|1.0000|0|200.00
             "/tmp/huge".to_string(),
             FolderConfig {
                 active_workspace: 0,
+                series_4d: Vec::new(),
                 workspaces: vec![SavedWorkspace {
                     rows: 1,
                     cols: 2,
@@ -747,5 +1027,92 @@ OBJ|legacy_data.sgy|1|1.0000|0|-1.0000|1.0000|0|200.00
         assert!((pwin.zoom_x - 85.0).abs() < 0.01);
         assert!((pwin.zoom_y - 140.0).abs() < 0.01);
         assert!(pwin.true_aspect_ratio);
+    }
+
+    #[test]
+    fn round_trip_custom_4d_animations_and_window_series() {
+        let mut cfg = AppConfig::default();
+        let obj = SavedWindowObject {
+            file_name: "final_salt.sgy".to_string(),
+            series_name: Some("MyFwiRun".to_string()),
+            visible: true,
+            gain: 1.0,
+            custom_clip: false,
+            clip_mode: ClipMode::AsymmetricPercentile,
+            clip_percentile: 99.0,
+            clip_min: 1500.0,
+            clip_max: 4500.0,
+            agc_enabled: false,
+            agc_win_ms: 200.0,
+            cmap: Colormap::Turbo,
+            show_color: true,
+            show_wiggle: false,
+            reversed_polarity: false,
+        };
+        cfg.folders.insert(
+            "/tmp/anim_proj".to_string(),
+            FolderConfig {
+                active_workspace: 0,
+                series_4d: vec![SavedSeries4D {
+                    name: "MyFwiRun".to_string(),
+                    frame_names: vec![
+                        "final_salt.sgy".to_string(),
+                        "alpha.sgy".to_string(),
+                        "model|pipe.sgy".to_string(),
+                    ],
+                }],
+                workspaces: vec![SavedWorkspace {
+                    rows: 1,
+                    cols: 1,
+                    col_weights: vec![1.0],
+                    row_weights: vec![1.0],
+                    windows: vec![sample_window(vec![obj])],
+                }],
+            },
+        );
+        let text = cfg.serialize();
+        let parsed = AppConfig::parse_strict(&text).expect("valid config with 4D animation should parse");
+        let fcfg = parsed.folders.get("/tmp/anim_proj").unwrap();
+        assert_eq!(fcfg.series_4d.len(), 1);
+        assert_eq!(fcfg.series_4d[0].name, "MyFwiRun");
+        assert_eq!(
+            fcfg.series_4d[0].frame_names,
+            vec!["final_salt.sgy", "alpha.sgy", "model|pipe.sgy"]
+        );
+        assert_eq!(
+            fcfg.workspaces[0].windows[0].items[0].series_name.as_deref(),
+            Some("MyFwiRun")
+        );
+    }
+
+    #[test]
+    fn parse_strict_rejects_corrupted_configs() {
+        let base_valid = "\
+VISCOPUPPY_CONFIG_V2
+SIDEBAR|1|220.0
+FOLDER|/tmp/p|0
+WS|0|1|1|1.0000|1.0000
+WIN|0|0|1|145.00|0|0|0|0|0|5|1.000|1.000|1|1|0|0|0|1|-38.0000|26.0000|1.1500|1|0|1|1|1|0|35.000|0.000|0.000
+OBJ|a.sgy|1|1.0000|0|-1.0000|1.0000|0|200.00
+";
+        assert!(AppConfig::parse_strict(base_valid).is_ok());
+
+        let cases = [
+            "WRONG_HEADER\nSIDEBAR|1|220.0\n",
+            "VISCOPUPPY_CONFIG_V2\nGARBAGE_TAG|1|2\n",
+            "VISCOPUPPY_CONFIG_V2\nWS|0|1|1|1.0|1.0\n",
+            "VISCOPUPPY_CONFIG_V2\nFOLDER|/tmp/p|99\nWS|0|1|1|1.0|1.0\n",
+            "VISCOPUPPY_CONFIG_V2\nFOLDER|/tmp/p|0\nWS|0|0|1|1.0|1.0\n",
+            "VISCOPUPPY_CONFIG_V2\nFOLDER|/tmp/p|0\nWS|0|1|2|1.0|1.0\nWIN|0|0|1|145.0|0|0|0|0|0|5|1.0|1.0|1|1|0|0|0|1|-38|26|1.15|1|0|1|1|1|0|35|0|0\n",
+            "VISCOPUPPY_CONFIG_V2\nSIDEBAR|1|NaN\n",
+            "VISCOPUPPY_CONFIG_V2\nFOLDER|/tmp/p|0\nWS|0|1|1|1.0|1.0\nWIN|0|0|1|broken\n",
+            "VISCOPUPPY_CONFIG_V2\nFOLDER|/tmp/p|0\nANIM4D|Bad|3|only_one.sgy\nWS|0|1|1|1.0|1.0\nWIN|0|0|1|145.0|0|0|0|0|0|5|1.0|1.0|1|1|0|0|0|1|-38|26|1.15|1|0|1|1|1|0|35|0|0\n",
+        ];
+        for bad in cases {
+            assert!(
+                AppConfig::parse_strict(bad).is_err(),
+                "expected corruption error for:\n{bad}"
+            );
+        }
     }
 }
