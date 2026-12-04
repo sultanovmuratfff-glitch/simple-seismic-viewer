@@ -31,7 +31,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added `--test-script <path.json>` scripted E2E automation driver (`src/automation.rs`) and `tests/e2e_window.rs` (`e2e_real_window_script_local_and_screenshot`) for native `eframe::run_native` window verification and PNG capture.
 
 ### Changed
+- **Rebranded to Simple Seismic Viewer (Issue #20)**:
+  - Renamed Rust crate/binary to `simple-seismic-viewer` (`simple_seismic_viewer`), window titles, macOS `MacMenuBar`, `scripts/package-macos.sh` (`Simple Seismic Viewer.app`, `com.simpleseismicviewer.app`, `SimpleSeismicViewer-<ver>-macos-<arch>.*`), `scripts/ci-release.sh`, `docker/Dockerfile.linux`, `docker/Dockerfile.windows`, `.github/` templates, `CONTRIBUTING.md`, `AGENTS.md`, and demo SEG-Y EBCDIC headers.
+  - Added Apple HIG-padded `assets/icon.png` (1024×1024 RGBA), multi-size Windows `assets/icon.ico`, and `assets/logo-badge.png` using the **Stratified Subsurface Slice** logo.
+  - Migrated native config, disk cache, connection profiles, and OS Keychain service identifiers to `SimpleSeismicViewer` / `simple-seismic-viewer` with one-time automatic migration from legacy `ViscopuppyViewer` / `viscopuppy`.
+  - Replaced `Help → Shortcuts & Trackpad Gestures` with `Help → Documentation` opening the configurable `DOCS_URL` in the default browser (plus `About Simple Seismic Viewer` on non-macOS).
+  - Disabled `NSWindow.allowsAutomaticWindowTabbing` on macOS so AppKit no longer injects `Show Tab Bar` / `Show All Tabs` into `View`.
 - Replaced separate per-provider remote dialogs and profile windows with the unified VS Code-style Remote Command Palette, and removed unused interactive **Export PNG** menu/shortcut (`--screenshot` / scripted E2E screenshot capture remains for automated tests).
+
+### Removed
+- Removed `Save Active SEG-Y...` from both macOS and Windows/Linux `File` menus, `Cmd+S` / `Ctrl+S` shortcut, and the in-app `MacBook Trackpad Gestures & Shortcuts` popup window (Issue #20).
 
 ### Fixed
 - Kept remote `IrregularUnindexed` SEG-Y files O(1) lazy on open instead of auto-starting full trace-header indexing over SFTP/cloud (manual `"Build .idx"` remains available in *Cache & Diagnostics*), and restricted 5-second remote Live polling to active 4D series.
