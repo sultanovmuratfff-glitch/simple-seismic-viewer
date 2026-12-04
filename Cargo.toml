@@ -9,18 +9,25 @@ repository = "http://localhost:3000/murellos/ViscopuppyViewer"
 keywords = ["seismic", "segy", "geophysics", "viewer", "egui"]
 categories = ["science", "visualization", "gui"]
 
+[lib]
+name = "viscopuppy_viewer"
+path = "src/lib.rs"
+
 [dependencies]
 async-trait = "0.1"
 bytes = "1"
-eframe = "0.29"
+eframe = "0.30"
 futures = "0.3"
 image = { version = "0.25", default-features = false, features = ["png"] }
+keyring = { version = "3.6", features = ["apple-native", "windows-native", "linux-native"] }
 memmap2 = "0.9"
 object_store = { version = "0.14", features = ["aws", "gcp", "http"] }
+openssh-sftp-client = "0.15"
 rfd = "0.15"
 rustfft = "6.2"
+serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "process", "io-util"] }
 url = "2.5"
 winit = "0.30"
 zarrs = { version = "0.23", features = ["async", "filesystem", "blosc", "zstd", "gzip", "zfp"] }
@@ -28,3 +35,6 @@ zarrs_object_store = "0.7"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = "0.15"
+
+[dev-dependencies]
+egui_kittest = "0.30"
