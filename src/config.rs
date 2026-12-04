@@ -285,15 +285,19 @@ fn parse_floats_strict(s: &str, count: usize, line_no: usize, field: &str) -> Re
 }
 
 impl AppConfig {
-    pub fn load_checked() -> Result<Self, String> {
-        let Some(path) = native_config_path() else {
-            return Ok(Self::default());
-        };
-        match fs::read_to_string(&path) {
+    pub fn load_checked_from_path(path: &Path) -> Result<Self, String> {
+        match fs::read_to_string(path) {
             Ok(text) => Self::parse_strict(&text),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(format!("Cannot read config {}: {e}", path.display())),
         }
+    }
+
+    pub fn load_checked() -> Result<Self, String> {
+        let Some(path) = native_config_path() else {
+            return Ok(Self::default());
+        };
+        Self::load_checked_from_path(&path)
     }
 
     #[allow(dead_code)]
@@ -305,14 +309,18 @@ impl AppConfig {
         self.serialize()
     }
 
+    pub fn save_to_path(&self, path: &Path) {
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::write(path, self.serialize());
+    }
+
     pub fn save(&self) {
         let Some(path) = native_config_path() else {
             return;
         };
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let _ = fs::write(&path, self.serialize());
+        self.save_to_path(&path);
     }
 
     pub fn folder_key(folder: &Path) -> String {
@@ -320,6 +328,33 @@ impl AppConfig {
             .unwrap_or_else(|_| folder.to_path_buf())
             .to_string_lossy()
             .into_owned()
+    }
+
+    pub fn is_remote_folder_key(key: &str) -> bool {
+        let lower = key.trim().to_ascii_lowercase();
+        lower.starts_with("s3://")
+            || lower.starts_with("s3a://")
+            || lower.starts_with("gs://")
+            || lower.starts_with("gcs://")
+            || lower.starts_with("http://")
+            || lower.starts_with("https://")
+            || lower.starts_with("sftp://")
+    }
+
+    pub fn folder_key_from_uri(uri: &str) -> String {
+        let trimmed = uri.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        if Self::is_remote_folder_key(trimmed) {
+            if trimmed.ends_with('/') {
+                trimmed.to_string()
+            } else {
+                format!("{trimmed}/")
+            }
+        } else {
+            trimmed.to_string()
+        }
     }
 
     pub fn validate_folder_config(fcfg: &FolderConfig) -> Result<(), String> {
@@ -1114,5 +1149,95 @@ OBJ|a.sgy|1|1.0000|0|-1.0000|1.0000|0|200.00
                 "expected corruption error for:\n{bad}"
             );
         }
+    }
+
+    #[test]
+    fn remote_folder_uri_persists_across_15_workspaces() {
+        let s3_key = AppConfig::folder_key_from_uri("s3://seismic-test");
+        let sftp_key = AppConfig::folder_key_from_uri("sftp://viscopuppy-hpc/lustre/seismic/s3/");
+        assert!(AppConfig::is_remote_folder_key(&s3_key));
+        assert!(AppConfig::is_remote_folder_key(&sftp_key));
+        assert_eq!(s3_key, "s3://seismic-test/");
+        assert!(!AppConfig::is_remote_folder_key("/tmp/local_dir"));
+
+        let mut cfg = AppConfig::default();
+        cfg.last_folder = Some(sftp_key.clone());
+
+        let base_win = SavedWindow {
+            render_3d: false,
+            show_subpanel: true,
+            subpanel_w: 160.0,
+            linked: false,
+            slice_axis: SliceAxis::Inline,
+            inline_idx: 12,
+            xline_idx: 34,
+            time_idx: 56,
+            slice_step: 5,
+            zoom_x: 1.0,
+            zoom_y: 1.0,
+            true_aspect_ratio: false,
+            show_colorbar: true,
+            cmap: Colormap::RedWhiteBlue,
+            show_wiggle: false,
+            show_color: true,
+            show_timelines: true,
+            show_header_plot: false,
+            reversed_polarity: false,
+            blend_mode: BlendMode::Alpha,
+            blend_alpha: 0.5,
+            blend_swipe_pos: 0.5,
+            blend_swipe_vertical: true,
+            blend_checker_cells: 8,
+            blend_interleave_traces: 8,
+            blend_invert: false,
+            state_3d: Cube3DState::default(),
+            items: vec![SavedWindowObject {
+                file_name: "synth_50mb.sgy".to_string(),
+                series_name: None,
+                visible: true,
+                gain: 1.0,
+                custom_clip: false,
+                clip_mode: ClipMode::SymmetricPercentile,
+                clip_percentile: 1.0,
+                clip_min: -1.0,
+                clip_max: 1.0,
+                agc_enabled: false,
+                agc_win_ms: 200.0,
+                cmap: Colormap::RedWhiteBlue,
+                show_color: true,
+                show_wiggle: false,
+                reversed_polarity: false,
+            }],
+        };
+
+        let mut workspaces = Vec::new();
+        for wi in 0..15 {
+            let mut w = base_win.clone();
+            w.inline_idx = wi + 1;
+            workspaces.push(SavedWorkspace {
+                rows: 1,
+                cols: 1,
+                col_weights: vec![1.0],
+                row_weights: vec![1.0],
+                windows: vec![w],
+            });
+        }
+        cfg.folders.insert(
+            sftp_key.clone(),
+            FolderConfig {
+                active_workspace: 7,
+                series_4d: Vec::new(),
+                workspaces,
+            },
+        );
+
+        let serialized = cfg.serialize_to_string();
+        let parsed = AppConfig::parse_strict(&serialized).unwrap();
+        assert_eq!(parsed.last_folder.as_deref(), Some("sftp://viscopuppy-hpc/lustre/seismic/s3/"));
+        let fc = parsed.folders.get(&sftp_key).unwrap();
+        assert_eq!(fc.active_workspace, 7);
+        assert_eq!(fc.workspaces.len(), 15);
+        assert_eq!(fc.workspaces[14].windows[0].inline_idx, 15);
+        assert_eq!(fc.workspaces[14].windows[0].items[0].file_name, "synth_50mb.sgy");
     }
 }

@@ -346,7 +346,6 @@ impl CacheManager {
         })
     }
 
-    #[cfg(test)]
     pub fn new_with_dirs(ram_budget_bytes: usize, disk_dir: PathBuf, disk_budget_bytes: u64) -> Arc<Self> {
         Arc::new(Self {
             ram: Mutex::new(RamSliceCache::new(ram_budget_bytes)),
