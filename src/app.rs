@@ -95,6 +95,10 @@ impl Default for RemotePaletteState {
     }
 }
 
+/// Configurable URL for online documentation (Help -> Documentation).
+pub const DOCS_URL: &str =
+    "http://localhost:3000/murellos/ViscopuppyViewer/src/branch/ui/docs/src/SUMMARY.md";
+
 #[cfg(target_os = "macos")]
 struct MacMenuBar {
     menu: muda::Menu,
@@ -102,7 +106,6 @@ struct MacMenuBar {
     open_folder_id: muda::MenuId,
     connect_remote_id: muda::MenuId,
     close_remote_id: muda::MenuId,
-    save_id: muda::MenuId,
     reset_config_id: muda::MenuId,
     cmap_rwb_id: muda::MenuId,
     cmap_bwr_id: muda::MenuId,
@@ -133,10 +136,15 @@ impl MacMenuBar {
         use muda::accelerator::{Accelerator, Code, Modifiers};
         let menu = muda::Menu::new();
 
-        let app_menu = muda::Submenu::new("ViscopuppyViewer", true);
-        let _ = app_menu.append(&muda::PredefinedMenuItem::about(Some("About ViscopuppyViewer"), None));
+        let app_menu = muda::Submenu::new("Simple Seismic Viewer", true);
+        let _ = app_menu.append(&muda::PredefinedMenuItem::about(
+            Some("About Simple Seismic Viewer"),
+            None,
+        ));
         let _ = app_menu.append(&muda::PredefinedMenuItem::separator());
-        let _ = app_menu.append(&muda::PredefinedMenuItem::quit(Some("Quit ViscopuppyViewer")));
+        let _ = app_menu.append(&muda::PredefinedMenuItem::quit(Some(
+            "Quit Simple Seismic Viewer",
+        )));
 
         let file_menu = muda::Submenu::new("File", true);
         let open_folder_item = muda::MenuItem::new(
@@ -150,17 +158,10 @@ impl MacMenuBar {
             Some(Accelerator::new(Some(Modifiers::SUPER | Modifiers::SHIFT), Code::KeyO)),
         );
         let close_remote_item = muda::MenuItem::new("Close Remote Connection", true, None);
-        let save_item = muda::MenuItem::new(
-            "Save Active SEG-Y...",
-            true,
-            Some(Accelerator::new(Some(Modifiers::SUPER), Code::KeyS)),
-        );
         let _ = file_menu.append_items(&[
             &open_folder_item,
             &connect_remote_item,
             &close_remote_item,
-            &muda::PredefinedMenuItem::separator(),
-            &save_item,
         ]);
 
         let view_menu = muda::Submenu::new("View", true);
@@ -219,7 +220,7 @@ impl MacMenuBar {
         ]);
 
         let help_menu = muda::Submenu::new("Help", true);
-        let help_item = muda::MenuItem::new("Shortcuts & Trackpad Gestures", true, None);
+        let help_item = muda::MenuItem::new("Documentation", true, None);
         let _ = help_menu.append_items(&[&help_item]);
 
         let _ = menu.append_items(&[&app_menu, &file_menu, &view_menu, &tools_menu, &help_menu]);
@@ -230,7 +231,6 @@ impl MacMenuBar {
             open_folder_id: open_folder_item.id().clone(),
             connect_remote_id: connect_remote_item.id().clone(),
             close_remote_id: close_remote_item.id().clone(),
-            save_id: save_item.id().clone(),
             reset_config_id: reset_config_item.id().clone(),
             cmap_rwb_id: cmap_rwb.id().clone(),
             cmap_bwr_id: cmap_bwr.id().clone(),
@@ -812,7 +812,7 @@ pub struct GViewerApp {
     headers_page: usize,
     headers_cached_trace: Option<(u64, usize, TraceHeader, Vec<f32>)>,
     confirm_remove_win_obj: Option<(usize, usize, String)>,
-    show_shortcuts: bool,
+    show_about: bool,
     status_msg: String,
 
     screenshot_path: Option<PathBuf>,
@@ -1098,7 +1098,7 @@ impl GViewerApp {
             headers_page: 0,
             headers_cached_trace: None,
             confirm_remove_win_obj: None,
-            show_shortcuts: false,
+            show_about: false,
             status_msg: "Open Local Folder or click Remote (Cmd+Shift+O), or drop a folder".to_string(),
 
             screenshot_path,
@@ -2212,15 +2212,6 @@ impl GViewerApp {
             }
         }
         self.resolve_series_4d();
-    }
-
-    fn active_vol_ref(&self) -> Option<&SeismicVolume> {
-        if let Some(w) = self.active_windows().iter().find(|w| w.id == self.active_win_id) {
-            if let Some(vi) = w.first_visible_vol() {
-                return self.volumes.get(vi);
-            }
-        }
-        self.volumes.first()
     }
 
     fn step_slice(&mut self, dir: isize) {
@@ -5859,22 +5850,12 @@ impl GViewerApp {
                     self.anim_builder_frames.clear();
                     self.anim_builder_search.clear();
                     self.show_anim_builder = true;
-                } else if ev.id == mac_menu.save_id {
-                    if let Some(vol) = self.active_vol_ref().cloned() {
-                        if let Some(path) = rfd::FileDialog::new()
-                            .add_filter("SEG-Y", &["sgy", "segy"])
-                            .set_file_name(format!("{}.sgy", vol.name.trim_end_matches(".sgy")))
-                            .save_file()
-                        {
-                            let _ = vol.save_to_file(&path);
-                        }
-                    }
                 } else if ev.id == mac_menu.diff_id {
                     self.show_diff_window = true;
                 } else if ev.id == mac_menu.cache_id {
                     self.show_cache_window = true;
                 } else if ev.id == mac_menu.help_id {
-                    self.show_shortcuts = !self.show_shortcuts;
+                    ctx.open_url(egui::OpenUrl::new_tab(DOCS_URL));
                 } else if ev.id == mac_menu.reset_config_id {
                     self.reset_all_settings(ctx);
                 } else if ev.id == mac_menu.cmap_rwb_id {
@@ -5971,21 +5952,6 @@ impl GViewerApp {
                                 self.close_remote_connection();
                                 ui.close_menu();
                             }
-                            ui.separator();
-                            if ui.button("Save Active SEG-Y... (Ctrl+S)").clicked() {
-                                if !self.headless_mode {
-                                    if let Some(vol) = self.active_vol_ref().cloned() {
-                                        if let Some(path) = rfd::FileDialog::new()
-                                            .add_filter("SEG-Y", &["sgy", "segy"])
-                                            .set_file_name(format!("{}.sgy", vol.name.trim_end_matches(".sgy")))
-                                            .save_file()
-                                        {
-                                            let _ = vol.save_to_file(&path);
-                                        }
-                                    }
-                                }
-                                ui.close_menu();
-                            }
                         });
                         ui.menu_button("Tools", |ui| {
                             if ui.button("4D Animation...").clicked() {
@@ -6007,8 +5973,12 @@ impl GViewerApp {
                             }
                         });
                         ui.menu_button("Help", |ui| {
-                            if ui.button("Shortcuts & Trackpad Gestures").clicked() {
-                                self.show_shortcuts = !self.show_shortcuts;
+                            if ui.button("Documentation").clicked() {
+                                ctx.open_url(egui::OpenUrl::new_tab(DOCS_URL));
+                                ui.close_menu();
+                            }
+                            if ui.button("About Simple Seismic Viewer").clicked() {
+                                self.show_about = true;
                                 ui.close_menu();
                             }
                         });
@@ -7017,27 +6987,19 @@ impl GViewerApp {
             }
         }
 
-        // Shortcuts Help Window
-        if self.show_shortcuts {
-            egui::Window::new("MacBook Trackpad Gestures & Shortcuts")
+        // About Simple Seismic Viewer (non-macOS / headless)
+        if self.show_about {
+            egui::Window::new("About Simple Seismic Viewer")
                 .collapsible(false)
                 .resizable(false)
                 .show(ctx, |ui| {
-                    ui.label(RichText::new("Drag & Drop").strong());
-                    ui.label("• Drop .sgy/.segy files from Finder onto any window");
-                    ui.label("• Drag objects from Project Objects onto any 2D/3D window");
-                    ui.add_space(6.0);
-                    ui.label(RichText::new("Trackpad Gestures").strong());
-                    ui.label("• Two-finger drag/scroll: Orbit 3D Cube / Pan 2D Section");
-                    ui.label("• Two-finger pinch: Zoom in/out smoothly");
-                    ui.label("• Shift + two-finger scroll: Move Arbitrary Cut Plane");
-                    ui.add_space(6.0);
-                    ui.label(RichText::new("Keyboard Shortcuts").strong());
-                    ui.label("• Cmd+O: Open Local Folder  |  Cmd+Shift+O: Connect to Remote  |  Esc: Clear trace");
-                    ui.label("• Click trace in 2D: Open horizontal 1D trace + FFT (Amp & Phase)");
-                    ui.label("• Cmd+\\ or Shift+F11: Toggle Project Objects panel");
+                    ui.label(RichText::new("Simple Seismic Viewer").strong().size(15.0));
+                    ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+                    ui.add_space(4.0);
+                    ui.label("Cross-platform 2D/3D/4D seismic data viewer (SEG-Y, Zarr, MDIO).");
+                    ui.add_space(8.0);
                     if ui.button("Close").clicked() {
-                        self.show_shortcuts = false;
+                        self.show_about = false;
                     }
                 });
         }
@@ -7637,7 +7599,7 @@ pub fn run_native_app() -> eframe::Result<()> {
         .with_resizable(true)
         .with_min_inner_size([320.0, 240.0])
         .with_drag_and_drop(true)
-        .with_title("ViscopuppyViewer");
+        .with_title("Simple Seismic Viewer");
 
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
@@ -7664,8 +7626,13 @@ pub fn run_native_app() -> eframe::Result<()> {
         }));
     }
 
+    #[cfg(target_os = "macos")]
+    if let Some(mtm) = objc2_foundation::MainThreadMarker::new() {
+        objc2_app_kit::NSWindow::setAllowsAutomaticWindowTabbing(false, mtm);
+    }
+
     let res = eframe::run_native(
-        "ViscopuppyViewer",
+        "Simple Seismic Viewer",
         options,
         Box::new(move |cc| {
             Ok(Box::new(GViewerApp::new(

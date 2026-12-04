@@ -4,11 +4,11 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use egui_kittest::{kittest::Queryable, Harness};
-use viscopuppy_viewer::cloud::CloudAuthConfig;
-use viscopuppy_viewer::derived::DiffMetric;
-use viscopuppy_viewer::dsp::Colormap;
-use viscopuppy_viewer::segy::{BinaryHeader, SeismicVolume, SliceAxis, TraceHeader};
-use viscopuppy_viewer::GViewerApp;
+use simple_seismic_viewer::cloud::CloudAuthConfig;
+use simple_seismic_viewer::derived::DiffMetric;
+use simple_seismic_viewer::dsp::Colormap;
+use simple_seismic_viewer::segy::{BinaryHeader, SeismicVolume, SliceAxis, TraceHeader};
+use simple_seismic_viewer::GViewerApp;
 use zarrs::array::{data_type, ArrayBuilder, ArraySubset};
 use zarrs::filesystem::FilesystemStore;
 
@@ -531,15 +531,27 @@ fn gui_help_shortcuts_and_file_menu_remote_entry() {
 
     h.get_by_label("Help").click();
     h.run();
-    h.get_by_label("Shortcuts & Trackpad Gestures").click();
+    assert!(
+        h.query_by_label("Shortcuts & Trackpad Gestures").is_none(),
+        "Old shortcuts popup item must be removed from Help menu"
+    );
+    assert!(
+        h.query_by_label("Documentation").is_some(),
+        "Documentation item must exist in Help menu"
+    );
+    h.get_by_label("About Simple Seismic Viewer").click();
     h.run();
-    assert!(h.query_by_label("MacBook Trackpad Gestures & Shortcuts").is_some());
+    assert!(h.query_by_label("About Simple Seismic Viewer").is_some());
 
     h.get_by_label("File").click();
     h.run();
     assert!(
         h.query_by_label_contains("Export PNG").is_none(),
         "Export PNG must be removed from File menu"
+    );
+    assert!(
+        h.query_by_label_contains("Save Active SEG-Y").is_none(),
+        "Save Active SEG-Y must be removed from File menu"
     );
     h.get_by_label("Connect to Remote... (Ctrl+Shift+O)").click();
     h.run();
