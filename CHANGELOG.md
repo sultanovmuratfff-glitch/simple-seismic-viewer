@@ -20,6 +20,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Folder-only auto-discovery (including local symlinks for SEG-Y and Zarr/MDIO directories) via dedicated `File → Open Local / S3 / GCS / HTTP(S) Folder...` dialogs with categorized `Project Objects` and a type-aware `Headers / Structure` inspector.
   - Multi-header SEG-Y dimension filtering (e.g. `Offset (37)` / `TR_OFF`, custom headers, range & `MeanStack`) directly inside per-object `Window Objects` settings, plus flicker-free 3D slice caching.
   - Updated Linux and Windows Docker cross-build files (`cmake`, `g++`) for ZFP compilation.
+- **HPC SSH/SFTP (OpenSSH), Connection Profiles, OS Keychain & VS Code-Style Remote Hub (Issue #10)**:
+  - OpenSSH SFTP backend (`SftpSession`, `SftpByteStore`, `SftpObjectStore`) invoking system `ssh -s sftp` via `openssh-sftp-client` with full `~/.ssh/config`, `ProxyJump`, `ControlMaster`, Kerberos, and 2FA support, plus safe handling of `-F` config paths containing spaces (`resolve_ssh_config_for_cli`).
+  - `ZarrMdioSource::open_sftp` for streaming Zarr/MDIO cubes over SFTP and reduced 24-trace remote SEG-Y sampling for fast O(1) opens over high-latency links.
+  - Connection `ProfileStore` (`profiles.json`) with OS Keychain (`keyring`) secret storage (zero plaintext secrets written to disk) and automatic fallback to `~/.ssh/config`, `~/.aws/credentials`, and GCP ADC.
+  - Unified VS Code Remote-SSH style **Remote Command Palette** & bottom-left vector-icon status pill (`Remote` / `SSH:` / `S3:` / `GCS:` / `HTTP:`) with SSH command-line & `~/.ssh/config` host parser, built-in remote folder browser (`Browse Folders...`, `Browse Current Folder`, `Up`, `Refresh`), remote folder persistence across all 15 workspaces, and 4D neighbor-frame prefetching / remote Live polling.
+- **Automated GUI Testing (`egui_kittest` & Scripted Real-Window E2E Runner) (Issue #12)**:
+  - Extracted `viscopuppy_viewer` library crate (`src/lib.rs`, `src/app.rs`, thin `src/main.rs`) and upgraded to `eframe` / `egui_kittest` `0.30` with isolated `--config-dir` overrides.
+  - Added 10 headless `egui_kittest` UI integration tests plus 2 `#[ignore]` live Docker GUI tests (`live_gui_vscode_palette_s3_and_gcs_browse_and_open` and `live_gui_vscode_palette_sftp_proxyjump_and_15gb_browse`) in `tests/gui_kittest.rs`.
+  - Added `--test-script <path.json>` scripted E2E automation driver (`src/automation.rs`) and `tests/e2e_window.rs` (`e2e_real_window_script_local_and_screenshot`) for native `eframe::run_native` window verification and PNG capture.
+
+### Changed
+- Replaced separate per-provider remote dialogs and profile windows with the unified VS Code-style Remote Command Palette, and removed unused interactive **Export PNG** menu/shortcut (`--screenshot` / scripted E2E screenshot capture remains for automated tests).
+
+### Fixed
+- Kept remote `IrregularUnindexed` SEG-Y files O(1) lazy on open instead of auto-starting full trace-header indexing over SFTP/cloud (manual `"Build .idx"` remains available in *Cache & Diagnostics*), and restricted 5-second remote Live polling to active 4D series.
 
 ## [0.2.0] - 2026-12-02
 
