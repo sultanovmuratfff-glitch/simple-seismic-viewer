@@ -539,18 +539,19 @@ fn probe_geometry(
     }
 
     // 3. Check if 2D line (constant inline across 24 distributed traces)
-    let mut probe_ranges = Vec::with_capacity(24);
-    let step = (n_traces / 24).max(1);
-    let mut ti = 0usize;
-    while ti < n_traces && probe_ranges.len() < 24 {
+    let probe_n = n_traces.min(24);
+    let mut probe_ranges = Vec::with_capacity(probe_n);
+    for s in 0..probe_n {
+        let ti = if probe_n <= 1 {
+            0
+        } else {
+            (s * (n_traces - 1)) / (probe_n - 1)
+        };
         probe_ranges.push((
             SEGY_FILE_HEADER_BYTES + (ti as u64) * (trace_bytes as u64),
             TRACE_HEADER_BYTES,
         ));
-        ti += step;
     }
-    let last_off = SEGY_FILE_HEADER_BYTES + ((n_traces - 1) as u64) * (trace_bytes as u64);
-    probe_ranges.push((last_off, TRACE_HEADER_BYTES));
     let probe_bufs = store.read_ranges_sync(&probe_ranges)?;
     let mut same_il = true;
     for buf in probe_bufs {
@@ -689,7 +690,11 @@ fn sample_amplitude_stats(
     if n_traces == 0 || nz == 0 {
         return Ok((-1.0, 1.0, 0.0, Vec::new()));
     }
-    let sample_trace_count = n_traces.min(256);
+    let sample_trace_count = if store.is_remote() {
+        n_traces.min(24)
+    } else {
+        n_traces.min(256)
+    };
     let data_bytes = nz * bps;
     let mut ranges = Vec::with_capacity(sample_trace_count);
     for s in 0..sample_trace_count {
@@ -828,7 +833,11 @@ fn probe_multidim_sample(
     for i in 0..n_traces.min(16) {
         indices.insert(i);
     }
-    let sample_n = n_traces.min(256);
+    let sample_n = if store.is_remote() {
+        n_traces.min(24)
+    } else {
+        n_traces.min(256)
+    };
     if sample_n > 1 {
         for s in 0..sample_n {
             let ti = (s * (n_traces - 1)) / (sample_n - 1);

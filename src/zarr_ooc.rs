@@ -325,6 +325,26 @@ impl ZarrMdioSource {
         Self::open_with_storage(storage, name, cfg.uri.trim().to_string(), label, true, rt_handle).await
     }
 
+    pub async fn open_sftp(
+        session: Arc<crate::sftp::SftpSession>,
+        remote_dir: String,
+        uri: String,
+        cache: Arc<CacheManager>,
+        telemetry: Arc<NetworkTelemetry>,
+        rt_handle: tokio::runtime::Handle,
+    ) -> Result<Self, String> {
+        let store: Arc<dyn ObjectStore> =
+            Arc::new(crate::sftp::SftpObjectStore::new(session, remote_dir.clone()));
+        let name = remote_dir
+            .trim_end_matches('/')
+            .rsplit('/')
+            .find(|s| !s.is_empty())
+            .unwrap_or("dataset.zarr")
+            .to_string();
+        let storage = make_zarr_storage(store, "", uri.clone(), cache, telemetry, true);
+        Self::open_with_storage(storage, name, uri, "SFTP Zarr/MDIO", true, rt_handle).await
+    }
+
     fn open_with_storage_sync(
         storage: ZarrStorage,
         name: String,

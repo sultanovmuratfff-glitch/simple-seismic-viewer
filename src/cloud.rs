@@ -1102,6 +1102,90 @@ pub async fn discover_remote_folder(cfg: &CloudAuthConfig) -> Result<Vec<RemoteD
     discover_remote_folder_in_store(store.as_ref(), &parsed).await
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteBrowserEntry {
+    pub name: String,
+    pub uri: String,
+    pub is_dir: bool,
+    pub size_bytes: Option<u64>,
+    pub format: Option<RemoteFormatHint>,
+}
+
+pub async fn browse_remote_dir(cfg: &CloudAuthConfig) -> Result<Vec<RemoteBrowserEntry>, String> {
+    let parsed = parse_remote_uri(&cfg.uri)?;
+    let (store, _, _) = build_object_store(cfg)?;
+    let prefix = parsed.object_path.trim_matches('/').to_string();
+    let list_prefix = if prefix.is_empty() {
+        None
+    } else {
+        Some(ObjPath::from(prefix.as_str()))
+    };
+    let listed = store
+        .list_with_delimiter(list_prefix.as_ref())
+        .await
+        .map_err(|e| format!("Failed to browse remote folder: {e}"))?;
+
+    let mut dirs: Vec<RemoteBrowserEntry> = futures::stream::iter(listed.common_prefixes.into_iter().filter_map(|sub| {
+        let sub_str = sub.as_ref().trim_matches('/').to_string();
+        if sub_str.is_empty() {
+            return None;
+        }
+        Some(sub_str)
+    }))
+    .map(|sub_str| {
+        let store_ref = store.as_ref();
+        let parsed_ref = &parsed;
+        async move {
+            let is_zarr = has_zarr_marker(store_ref, &sub_str).await;
+            let name = sub_str.rsplit('/').next().unwrap_or(&sub_str).to_string();
+            RemoteBrowserEntry {
+                name,
+                uri: build_child_uri(parsed_ref, &sub_str, true),
+                is_dir: true,
+                size_bytes: None,
+                format: if is_zarr {
+                    Some(RemoteFormatHint::ZarrMdio)
+                } else {
+                    None
+                },
+            }
+        }
+    })
+    .buffer_unordered(8)
+    .collect()
+    .await;
+
+    let mut files = Vec::new();
+    for obj in listed.objects {
+        let key = obj.location.as_ref();
+        let lower = key.to_ascii_lowercase();
+        let fmt = if lower.ends_with(".sgy") || lower.ends_with(".segy") {
+            Some(RemoteFormatHint::Segy)
+        } else {
+            None
+        };
+        let name = obj
+            .location
+            .filename()
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| key.to_string());
+        if fmt.is_some() {
+            files.push(RemoteBrowserEntry {
+                name,
+                uri: build_child_uri(&parsed, key, false),
+                is_dir: false,
+                size_bytes: Some(obj.size),
+                format: fmt,
+            });
+        }
+    }
+
+    dirs.sort_by_key(|e| e.name.to_ascii_lowercase());
+    files.sort_by_key(|e| e.name.to_ascii_lowercase());
+    dirs.extend(files);
+    Ok(dirs)
+}
+
 #[cfg(test)]
 impl CloudAuthConfig {
     pub fn preset_yandex() -> Self {
