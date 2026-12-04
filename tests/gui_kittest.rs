@@ -633,7 +633,7 @@ fn live_gui_vscode_palette_sftp_proxyjump_and_15gb_browse() {
     step_until_idle(&mut h, 20);
     assert!(h.query_all_by_label_contains("synth_15gb_sparse.sgy").next().is_some());
 
-    h.get_by_label("Open Folder").click();
+    h.get_by_label("Connect / Open Folder").click();
     step_until_idle(&mut h, 30);
 
     assert!(app_ref(&h).is_remote_connected());
@@ -677,7 +677,7 @@ fn live_gui_vscode_palette_s3_and_gcs_browse_and_open() {
     h.run();
     h.get_by_label("Browse Folders...").click();
     step_until_idle(&mut h, 20);
-    h.get_by_label("Open Folder").click();
+    h.get_by_label("Connect / Open Folder").click();
     step_until_idle(&mut h, 20);
 
     assert!(app_ref(&h).is_remote_connected());
@@ -697,7 +697,7 @@ fn live_gui_vscode_palette_s3_and_gcs_browse_and_open() {
     h.run();
     h.get_by_label("Browse Folders...").click();
     step_until_idle(&mut h, 20);
-    h.get_by_label("Open Folder").click();
+    h.get_by_label("Connect / Open Folder").click();
     step_until_idle(&mut h, 20);
 
     assert!(app_ref(&h).is_remote_connected());
