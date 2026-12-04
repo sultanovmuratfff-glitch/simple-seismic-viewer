@@ -12,7 +12,7 @@ use crate::sftp::SftpAuthConfig;
 const KEYCHAIN_SERVICE: &str = "SimpleSeismicViewer";
 const LEGACY_KEYCHAIN_SERVICE: &str = "ViscopuppyViewer";
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum ProfileKind {
     S3,
     Gcs,

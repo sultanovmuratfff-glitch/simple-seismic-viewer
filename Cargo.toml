@@ -17,6 +17,7 @@ path = "src/lib.rs"
 async-trait = "0.1"
 bytes = "1"
 eframe = "0.30"
+egui-phosphor = "0.8"
 futures = "0.3"
 image = { version = "0.25", default-features = false, features = ["png"] }
 keyring = { version = "3.6", features = ["apple-native", "windows-native", "linux-native"] }
