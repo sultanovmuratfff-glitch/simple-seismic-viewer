@@ -31,6 +31,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added `--test-script <path.json>` scripted E2E automation driver (`src/automation.rs`) and `tests/e2e_window.rs` (`e2e_real_window_script_local_and_screenshot`) for native `eframe::run_native` window verification and PNG capture.
 
 ### Changed
+- **UI/UX Modernization & Unified Phosphor Icon System (Issue #21)**:
+  - Integrated offline-bundled `egui-phosphor` (`0.8`, Regular) and replaced all 17 hand-coded `paint_*_icon` primitives and raw text/symbol controls with crisp HiDPI Phosphor icons.
+  - Refined the Light-only palette contrast, replaced `№` with `#`, and removed the dead `28px` right edge strip.
+  - Normalized all viewport header toolbar controls (`Inline`/`Crossline`/`Time Slice` combo, `<`/`>` steppers, slice index, `DragValue`, `Reset`, `1:1`, colorbar/z-lines/header-plot, `2D`/`3D`, link, overflow, close) to a uniform `22px` height.
+  - Updated the Left Icon Rail (`SIDEBAR_SIMPLE` for Project Objects, bottom `GEAR` for Cache & Storage / Settings), added full Windows/Linux `View` menu parity with `Reset Saved Layout...` confirmation, truncated long Status Bar messages with hover tooltips, and prevented 4D Scrubber control clipping.
+  - Added centered empty states with clickable CTAs, collapsible `Display & Scale` cards in Window Objects, 2D `Ruler` toggle and `HeaderPlotField` selector, resizable column splitters + `Go to trace #` + full-row blue highlight + read-only Zarr/MDIO JSON in `Headers / Structure`, labeled `f1`–`f4` Bandpass fields in 1D Trace, adaptive `Remote Connections` palette with `↑`/`↓`+`Enter` navigation, and `Difference / Norm` dimension validation.
 - **Rebranded to Simple Seismic Viewer (Issue #20)**:
   - Renamed Rust crate/binary to `simple-seismic-viewer` (`simple_seismic_viewer`), window titles, macOS `MacMenuBar`, `scripts/package-macos.sh` (`Simple Seismic Viewer.app`, `com.simpleseismicviewer.app`, `SimpleSeismicViewer-<ver>-macos-<arch>.*`), `scripts/ci-release.sh`, `docker/Dockerfile.linux`, `docker/Dockerfile.windows`, `.github/` templates, `CONTRIBUTING.md`, `AGENTS.md`, and demo SEG-Y EBCDIC headers.
   - Added Apple HIG-padded `assets/icon.png` (1024×1024 RGBA), multi-size Windows `assets/icon.ico`, and `assets/logo-badge.png` using the **Stratified Subsurface Slice** logo.
