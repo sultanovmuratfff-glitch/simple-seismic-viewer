@@ -68,9 +68,9 @@ case "${cmd}" in
     elif [[ "${code}" == "404" ]]; then
       payload="$(jq -nc \
         --arg tag "${TAG}" \
-        --arg name "ViscopuppyViewer ${TAG}" \
+        --arg name "Simple Seismic Viewer ${TAG}" \
         --arg target "${TARGET_COMMIT}" \
-        --arg body "Release ${TAG} of ViscopuppyViewer." \
+        --arg body "Release ${TAG} of Simple Seismic Viewer." \
         --argjson prerelease "${PRERELEASE}" \
         '{tag_name: $tag, target_commitish: $target, name: $name, body: $body, draft: true, prerelease: $prerelease}')"
       create_resp="$(api_request POST "${API_BASE}/releases" "${payload}")"

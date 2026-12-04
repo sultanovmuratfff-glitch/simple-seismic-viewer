@@ -24,11 +24,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     set -eux; \
     cargo build --release --locked --target x86_64-pc-windows-gnu; \
     mkdir -p /out /pkg; \
-    cp target/x86_64-pc-windows-gnu/release/ViscopuppyViewer.exe /pkg/ViscopuppyViewer.exe; \
-    x86_64-w64-mingw32-strip /pkg/ViscopuppyViewer.exe; \
+    cp target/x86_64-pc-windows-gnu/release/simple-seismic-viewer.exe /pkg/simple-seismic-viewer.exe; \
+    x86_64-w64-mingw32-strip /pkg/simple-seismic-viewer.exe; \
     cp LICENSE README.md /pkg/; \
-    ARCHIVE="ViscopuppyViewer-${VERSION}-windows-x86_64.zip"; \
-    (cd /pkg && zip -9 "/out/${ARCHIVE}" ViscopuppyViewer.exe LICENSE README.md); \
+    ARCHIVE="SimpleSeismicViewer-${VERSION}-windows-x86_64.zip"; \
+    (cd /pkg && zip -9 "/out/${ARCHIVE}" simple-seismic-viewer.exe LICENSE README.md); \
     (cd /out && sha256sum "${ARCHIVE}" > "${ARCHIVE}.sha256")
 
 FROM scratch AS export

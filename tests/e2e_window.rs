@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-use viscopuppy_viewer::automation::{AutomationRunner, AutomationStateView};
-use viscopuppy_viewer::segy::SeismicVolume;
+use simple_seismic_viewer::automation::{AutomationRunner, AutomationStateView};
+use simple_seismic_viewer::segy::SeismicVolume;
 
 #[test]
 fn automation_script_json_round_trip() {
@@ -78,14 +78,14 @@ fn e2e_real_window_script_local_and_screenshot() {
     });
     std::fs::write(&script_path, serde_json::to_string_pretty(&script).unwrap()).unwrap();
 
-    let bin: PathBuf = env!("CARGO_BIN_EXE_ViscopuppyViewer").into();
+    let bin: PathBuf = env!("CARGO_BIN_EXE_simple-seismic-viewer").into();
     let out = Command::new(bin)
         .arg("--config-dir")
         .arg(&cfg_dir)
         .arg("--test-script")
         .arg(&script_path)
         .output()
-        .expect("spawn ViscopuppyViewer");
+        .expect("spawn simple-seismic-viewer");
 
     assert!(
         out.status.success(),

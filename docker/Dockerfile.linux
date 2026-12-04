@@ -62,11 +62,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     esac; \
     cargo build --release --locked --target "${TARGET}"; \
     mkdir -p /out /pkg; \
-    cp "target/${TARGET}/release/ViscopuppyViewer" /pkg/ViscopuppyViewer; \
-    "${STRIP_BIN}" /pkg/ViscopuppyViewer; \
+    cp "target/${TARGET}/release/simple-seismic-viewer" /pkg/simple-seismic-viewer; \
+    "${STRIP_BIN}" /pkg/simple-seismic-viewer; \
     cp LICENSE README.md /pkg/; \
-    ARCHIVE="ViscopuppyViewer-${VERSION}-linux-${ARCH_LABEL}.tar.gz"; \
-    tar -C /pkg -czf "/out/${ARCHIVE}" ViscopuppyViewer LICENSE README.md; \
+    ARCHIVE="SimpleSeismicViewer-${VERSION}-linux-${ARCH_LABEL}.tar.gz"; \
+    tar -C /pkg -czf "/out/${ARCHIVE}" simple-seismic-viewer LICENSE README.md; \
     (cd /out && sha256sum "${ARCHIVE}" > "${ARCHIVE}.sha256")
 
 FROM scratch AS export

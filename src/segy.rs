@@ -652,7 +652,7 @@ impl SeismicVolume {
         bin_header.sync_to_raw();
 
         let ebcdic_text = [
-            "C 1 CLIENT: VISCOPUPPYVIEWER              SURVEY: 3D DEMO CUBE                  ",
+            "C 1 CLIENT: SIMPLE SEISMIC VIEWER         SURVEY: 3D DEMO CUBE                  ",
             "C 2 LINE: IL 100-147 / XL 200-247         FORMAT: IEEE 32-BIT FLOAT             ",
             "C 3 SAMPLE INTERVAL: 2.0 MS               SAMPLES PER TRACE: 250                ",
             "C 4 PROJECTION: UTM ZONE 38N              COORDINATE UNITS: METERS              ",
@@ -866,7 +866,7 @@ impl SeismicVolume {
         bin_header.sync_to_raw();
 
         let ebcdic_text = format!(
-            "C 1 CLIENT: VISCOPUPPYVIEWER              SURVEY: 4D FWI VELOCITY EVOLUTION\n\
+            "C 1 CLIENT: SIMPLE SEISMIC VIEWER         SURVEY: 4D FWI VELOCITY EVOLUTION\n\
              C 2 ITERATION {:03}/{:03}                   MODEL: VP (M/S) IEEE FLOAT\n\
              C 3 GRID: {} IL x {} XL x {} SAMPLES      DT: {:.1} MS",
             iter,

@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-APP_NAME="ViscopuppyViewer"
-BUNDLE_ID="com.viscopuppy.viewer"
+APP_NAME="Simple Seismic Viewer"
+BIN_NAME="simple-seismic-viewer"
+ARCHIVE_PREFIX="SimpleSeismicViewer"
+BUNDLE_ID="com.simpleseismicviewer.app"
 VERSION=""
 ARCH="arm64"
 OUT_DIR="dist"
@@ -69,18 +71,18 @@ BIN_PATH="${WORK_DIR}/${APP_NAME}"
 case "${ARCH}" in
   arm64)
     build_target "aarch64-apple-darwin"
-    cp "target/aarch64-apple-darwin/release/${APP_NAME}" "${BIN_PATH}"
+    cp "target/aarch64-apple-darwin/release/${BIN_NAME}" "${BIN_PATH}"
     ;;
   x86_64)
     build_target "x86_64-apple-darwin"
-    cp "target/x86_64-apple-darwin/release/${APP_NAME}" "${BIN_PATH}"
+    cp "target/x86_64-apple-darwin/release/${BIN_NAME}" "${BIN_PATH}"
     ;;
   universal)
     build_target "aarch64-apple-darwin"
     build_target "x86_64-apple-darwin"
     lipo -create \
-      "target/aarch64-apple-darwin/release/${APP_NAME}" \
-      "target/x86_64-apple-darwin/release/${APP_NAME}" \
+      "target/aarch64-apple-darwin/release/${BIN_NAME}" \
+      "target/x86_64-apple-darwin/release/${BIN_NAME}" \
       -output "${BIN_PATH}"
     ;;
   *)
@@ -145,13 +147,13 @@ EOF
 codesign --force --deep --sign - "${APP_BUNDLE}"
 
 # Create .tar.gz archive
-TAR_NAME="${APP_NAME}-${VERSION}-macos-${ARCH}.tar.gz"
+TAR_NAME="${ARCHIVE_PREFIX}-${VERSION}-macos-${ARCH}.tar.gz"
 tar -C "${STAGE_DIR}" -czf "${OUT_ABS}/${TAR_NAME}" "${APP_NAME}.app"
 (cd "${OUT_ABS}" && shasum -a 256 "${TAR_NAME}" > "${TAR_NAME}.sha256")
 
 # Create .dmg image (retry once if macOS disk arbitration reports Resource busy)
 ln -s /Applications "${STAGE_DIR}/Applications"
-DMG_NAME="${APP_NAME}-${VERSION}-macos-${ARCH}.dmg"
+DMG_NAME="${ARCHIVE_PREFIX}-${VERSION}-macos-${ARCH}.dmg"
 rm -f "${OUT_ABS}/${DMG_NAME}"
 if ! hdiutil create -volname "${APP_NAME}" -srcfolder "${STAGE_DIR}" -ov -format UDZO "${OUT_ABS}/${DMG_NAME}" >/dev/null; then
   sleep 2

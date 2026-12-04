@@ -1,10 +1,10 @@
 # AGENTS.md
 
-Instructions and workflow rules for AI coding agents working on **ViscopuppyViewer**.
+Instructions and workflow rules for AI coding agents working on **Simple Seismic Viewer**.
 
 ## 1. Project Overview & Build Commands
 
-- **Repository**: `ViscopuppyViewer` — cross-platform 2D/3D/4D seismic data viewer written in Rust with `eframe`/`egui` (`edition = "2021"`).
+- **Repository**: `Simple Seismic Viewer` (`simple-seismic-viewer`, formerly `ViscopuppyViewer`) — cross-platform 2D/3D/4D seismic data viewer written in Rust with `eframe`/`egui` (`edition = "2021"`).
 - **Standard Verification Commands** (run before handing over any stage or commit):
   - `cargo check`
   - `cargo test`

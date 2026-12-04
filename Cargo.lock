@@ -3,32 +3,6 @@
 version = 4
 
 [[package]]
-name = "ViscopuppyViewer"
-version = "0.2.0"
-dependencies = [
- "async-trait",
- "bytes",
- "eframe",
- "egui_kittest",
- "futures",
- "image",
- "keyring",
- "memmap2",
- "muda",
- "object_store",
- "openssh-sftp-client",
- "rfd",
- "rustfft",
- "serde",
- "serde_json",
- "tokio",
- "url",
- "winit",
- "zarrs",
- "zarrs_object_store",
-]
-
-[[package]]
 name = "ab_glyph"
 version = "0.2.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4752,6 +4726,34 @@ name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
+
+[[package]]
+name = "simple-seismic-viewer"
+version = "0.2.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "eframe",
+ "egui_kittest",
+ "futures",
+ "image",
+ "keyring",
+ "memmap2",
+ "muda",
+ "objc2-app-kit 0.2.2",
+ "objc2-foundation 0.2.2",
+ "object_store",
+ "openssh-sftp-client",
+ "rfd",
+ "rustfft",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+ "winit",
+ "zarrs",
+ "zarrs_object_store",
+]
 
 [[package]]
 name = "slab"

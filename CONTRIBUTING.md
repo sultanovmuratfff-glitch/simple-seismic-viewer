@@ -1,6 +1,6 @@
-# Contributing to ViscopuppyViewer
+# Contributing to Simple Seismic Viewer
 
-Thank you for your interest in contributing to **ViscopuppyViewer**!
+Thank you for your interest in contributing to **Simple Seismic Viewer**!
 
 ## Development Workflow
 

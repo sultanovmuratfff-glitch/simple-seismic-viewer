@@ -947,7 +947,7 @@ impl SliceScheduler {
             .unwrap_or(8);
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(workers)
-            .thread_name("viscopuppy-io")
+            .thread_name("simple-seismic-viewer-io")
             .enable_all()
             .build()
             .expect("Failed to create tokio runtime");

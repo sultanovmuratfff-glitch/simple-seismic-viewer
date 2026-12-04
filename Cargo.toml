@@ -1,5 +1,5 @@
 [package]
-name = "ViscopuppyViewer"
+name = "simple-seismic-viewer"
 version = "0.2.0"
 edition = "2021"
 description = "Cross-platform 2D/3D SEG-Y seismic viewer built with Rust and egui"
@@ -10,7 +10,7 @@ keywords = ["seismic", "segy", "geophysics", "viewer", "egui"]
 categories = ["science", "visualization", "gui"]
 
 [lib]
-name = "viscopuppy_viewer"
+name = "simple_seismic_viewer"
 path = "src/lib.rs"
 
 [dependencies]
@@ -35,6 +35,8 @@ zarrs_object_store = "0.7"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = "0.15"
+objc2-app-kit = { version = "0.2", default-features = false, features = ["NSWindow"] }
+objc2-foundation = { version = "0.2", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 egui_kittest = "0.30"
