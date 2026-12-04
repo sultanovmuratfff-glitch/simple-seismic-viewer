@@ -4,10 +4,13 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::cloud::{CloudAuthConfig, RemoteFormatHint};
-use crate::config::{native_config_path, AppConfig};
+use crate::config::{
+    legacy_native_config_path, migrate_file_if_needed, native_config_path, AppConfig,
+};
 use crate::sftp::SftpAuthConfig;
 
-const KEYCHAIN_SERVICE: &str = "ViscopuppyViewer";
+const KEYCHAIN_SERVICE: &str = "SimpleSeismicViewer";
+const LEGACY_KEYCHAIN_SERVICE: &str = "ViscopuppyViewer";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum ProfileKind {
@@ -206,6 +209,10 @@ impl ProfileStore {
         let Some(path) = Self::native_profiles_path() else {
             return Self::default();
         };
+        if let Some(legacy) = legacy_native_config_path().map(|p| p.with_file_name("profiles.json"))
+        {
+            migrate_file_if_needed(&legacy, &path);
+        }
         Self::load_from_path(&path)
     }
 
@@ -279,13 +286,29 @@ pub fn store_profile_secret(profile_id: &str, secret: &str) -> Result<(), String
 }
 
 pub fn load_profile_secret(profile_id: &str) -> Option<String> {
-    let entry = keyring::Entry::new(KEYCHAIN_SERVICE, &keychain_account(profile_id)).ok()?;
-    entry.get_password().ok().filter(|s| !s.is_empty())
+    let account = keychain_account(profile_id);
+    if let Ok(entry) = keyring::Entry::new(KEYCHAIN_SERVICE, &account) {
+        if let Ok(secret) = entry.get_password() {
+            if !secret.is_empty() {
+                return Some(secret);
+            }
+        }
+    }
+    let legacy_entry = keyring::Entry::new(LEGACY_KEYCHAIN_SERVICE, &account).ok()?;
+    let secret = legacy_entry.get_password().ok().filter(|s| !s.is_empty())?;
+    // One-time migration from legacy Keychain service name.
+    if let Ok(new_entry) = keyring::Entry::new(KEYCHAIN_SERVICE, &account) {
+        let _ = new_entry.set_password(&secret);
+    }
+    Some(secret)
 }
 
 pub fn delete_profile_secret(profile_id: &str) {
-    if let Ok(entry) = keyring::Entry::new(KEYCHAIN_SERVICE, &keychain_account(profile_id)) {
-        let _ = entry.delete_credential();
+    let account = keychain_account(profile_id);
+    for service in [KEYCHAIN_SERVICE, LEGACY_KEYCHAIN_SERVICE] {
+        if let Ok(entry) = keyring::Entry::new(service, &account) {
+            let _ = entry.delete_credential();
+        }
     }
 }
 

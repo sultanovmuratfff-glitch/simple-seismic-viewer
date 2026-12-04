@@ -129,20 +129,44 @@ impl RamSliceCache {
     }
 }
 
-pub fn default_disk_cache_dir() -> PathBuf {
+#[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
+fn disk_cache_dir_for(win_name: &str, unix_name: &str, tmp_name: &str) -> PathBuf {
     #[cfg(target_os = "windows")]
     {
         if let Some(local) = std::env::var_os("LOCALAPPDATA").or_else(|| std::env::var_os("APPDATA")) {
-            return PathBuf::from(local).join("ViscopuppyViewer").join("cache");
+            return PathBuf::from(local).join(win_name).join("cache");
         }
     }
     if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME") {
-        return PathBuf::from(xdg).join("viscopuppy");
+        return PathBuf::from(xdg).join(unix_name);
     }
     if let Some(home) = std::env::var_os("HOME") {
-        return PathBuf::from(home).join(".cache").join("viscopuppy");
+        return PathBuf::from(home).join(".cache").join(unix_name);
     }
-    std::env::temp_dir().join("viscopuppy-cache")
+    std::env::temp_dir().join(tmp_name)
+}
+
+pub fn default_disk_cache_dir() -> PathBuf {
+    disk_cache_dir_for(
+        "SimpleSeismicViewer",
+        "simple-seismic-viewer",
+        "simple-seismic-viewer-cache",
+    )
+}
+
+fn legacy_disk_cache_dir() -> PathBuf {
+    disk_cache_dir_for("ViscopuppyViewer", "viscopuppy", "viscopuppy-cache")
+}
+
+fn migrate_legacy_cache_if_needed(target: &Path) {
+    let legacy = legacy_disk_cache_dir();
+    if target.exists() || !legacy.exists() {
+        return;
+    }
+    if let Some(parent) = target.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::rename(&legacy, target);
 }
 
 /// Deterministic 128-bit FNV-1a hex key for filesystem-safe cache entries.
@@ -194,7 +218,9 @@ impl DiskCache {
     }
 
     pub fn default_native() -> Self {
-        Self::new(default_disk_cache_dir(), DEFAULT_DISK_BUDGET_BYTES)
+        let dir = default_disk_cache_dir();
+        migrate_legacy_cache_if_needed(&dir);
+        Self::new(dir, DEFAULT_DISK_BUDGET_BYTES)
     }
 
     pub fn root(&self) -> &Path {

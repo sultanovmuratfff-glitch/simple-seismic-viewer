@@ -100,14 +100,14 @@ impl Default for AppConfig {
     }
 }
 
-pub fn native_config_path() -> Option<PathBuf> {
+fn config_path_for_app(app_dir: &str) -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
         std::env::var_os("HOME").map(|h| {
             PathBuf::from(h)
                 .join("Library")
                 .join("Application Support")
-                .join("ViscopuppyViewer")
+                .join(app_dir)
                 .join("config_v2.txt")
         })
     }
@@ -115,21 +115,40 @@ pub fn native_config_path() -> Option<PathBuf> {
     {
         std::env::var_os("APPDATA")
             .or_else(|| std::env::var_os("USERPROFILE"))
-            .map(|h| PathBuf::from(h).join("ViscopuppyViewer").join("config_v2.txt"))
+            .map(|h| PathBuf::from(h).join(app_dir).join("config_v2.txt"))
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
-            Some(PathBuf::from(xdg).join("ViscopuppyViewer").join("config_v2.txt"))
+            Some(PathBuf::from(xdg).join(app_dir).join("config_v2.txt"))
         } else {
             std::env::var_os("HOME").map(|h| {
                 PathBuf::from(h)
                     .join(".config")
-                    .join("ViscopuppyViewer")
+                    .join(app_dir)
                     .join("config_v2.txt")
             })
         }
     }
+}
+
+pub fn native_config_path() -> Option<PathBuf> {
+    config_path_for_app("SimpleSeismicViewer")
+}
+
+pub fn legacy_native_config_path() -> Option<PathBuf> {
+    config_path_for_app("ViscopuppyViewer")
+}
+
+/// One-time non-destructive migration of a config/profile file from legacy location.
+pub(crate) fn migrate_file_if_needed(legacy: &Path, target: &Path) {
+    if target.exists() || !legacy.exists() {
+        return;
+    }
+    if let Some(parent) = target.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::copy(legacy, target);
 }
 
 fn escape_field(s: &str) -> String {
@@ -297,6 +316,9 @@ impl AppConfig {
         let Some(path) = native_config_path() else {
             return Ok(Self::default());
         };
+        if let Some(legacy) = legacy_native_config_path() {
+            migrate_file_if_needed(&legacy, &path);
+        }
         Self::load_checked_from_path(&path)
     }
 
@@ -1239,5 +1261,28 @@ OBJ|a.sgy|1|1.0000|0|-1.0000|1.0000|0|200.00
         assert_eq!(fc.workspaces.len(), 15);
         assert_eq!(fc.workspaces[14].windows[0].inline_idx, 15);
         assert_eq!(fc.workspaces[14].windows[0].items[0].file_name, "synth_50mb.sgy");
+    }
+
+    #[test]
+    fn migrate_file_if_needed_copies_once_without_overwrite() {
+        let base = std::env::temp_dir().join(format!(
+            "ssv_migrate_test_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let legacy = base.join("ViscopuppyViewer").join("config_v2.txt");
+        let target = base.join("SimpleSeismicViewer").join("config_v2.txt");
+        let _ = fs::create_dir_all(legacy.parent().unwrap());
+        fs::write(&legacy, "legacy-content").unwrap();
+
+        migrate_file_if_needed(&legacy, &target);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "legacy-content");
+
+        // Subsequent migration must not overwrite an existing target file.
+        fs::write(&target, "new-content").unwrap();
+        migrate_file_if_needed(&legacy, &target);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new-content");
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
