@@ -190,10 +190,16 @@ pub fn render_spectrum_and_dsp(
             if ui.checkbox(bp_enabled, "Bandpass Filter (Ormsby Hz)").changed() {
                 *need_reprocess = true;
             }
-            ui.horizontal(|ui| {
-                ui.label("f1/f2/f3/f4:");
-                for f in bp_freqs.iter_mut() {
-                    if ui.add(egui::DragValue::new(f).speed(0.5).range(0.0..=250.0)).changed() {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (lbl, f) in ["f1", "f2", "f3", "f4"].iter().zip(bp_freqs.iter_mut()) {
+                    ui.label(RichText::new(*lbl).size(10.5).color(Color32::from_rgb(80, 90, 105)))
+                        .on_hover_text("Ormsby bandpass corners (Hz): f1 Low-cut, f2 Low-pass, f3 High-pass, f4 High-cut");
+                    if ui
+                        .add(egui::DragValue::new(f).speed(0.5).range(0.0..=250.0).suffix(" Hz"))
+                        .on_hover_text("Ormsby bandpass corners (Hz): f1 Low-cut, f2 Low-pass, f3 High-pass, f4 High-cut")
+                        .changed()
+                    {
                         *need_reprocess = true;
                     }
                 }
@@ -268,7 +274,7 @@ pub fn render_spectrum_and_dsp(
                     Pos2::new(inner.left() - 6.0, y),
                     egui::Align2::RIGHT_CENTER,
                     format!("{:.0} dB", db),
-                    FontId::proportional(10.0),
+                    FontId::proportional(10.5),
                     Color32::from_rgb(90, 98, 112),
                 );
             }
@@ -299,7 +305,7 @@ pub fn render_spectrum_and_dsp(
                     Pos2::new(x, inner.bottom() + 6.0),
                     egui::Align2::CENTER_TOP,
                     format!("{f} Hz"),
-                    FontId::proportional(10.0),
+                    FontId::proportional(10.5),
                     Color32::from_rgb(90, 98, 112),
                 );
             }
@@ -693,10 +699,77 @@ pub fn render_headers_view(
     let inspection = vol.source.inspect();
     let mut filter_changed = false;
 
-    let n_cols = if selected_trace.is_some() { 3 } else { 2 };
-    ui.columns(n_cols, |cols| {
+    let avail_r = ui.available_rect_before_wrap();
+    let total_w = avail_r.width().max(480.0);
+    let has_col2 = selected_trace.is_some();
+    let split_id0 = ui.id().with("hdr_split_w0");
+    let split_id1 = ui.id().with("hdr_split_w1");
+    let mut w0: f32 = ui
+        .ctx()
+        .data(|d| d.get_temp(split_id0))
+        .unwrap_or_else(|| if has_col2 { total_w * 0.34 } else { total_w * 0.42 });
+    let mut w1: f32 = ui
+        .ctx()
+        .data(|d| d.get_temp(split_id1))
+        .unwrap_or_else(|| if has_col2 { total_w * 0.40 } else { total_w - w0 - 6.0 });
+    w0 = w0.clamp(200.0, (total_w - 220.0).max(200.0));
+    if has_col2 {
+        w1 = w1.clamp(220.0, (total_w - w0 - 180.0).max(220.0));
+    } else {
+        w1 = (total_w - w0 - 6.0).max(200.0);
+    }
+
+    let r0 = Rect::from_min_size(avail_r.min, Vec2::new(w0, avail_r.height()));
+    let div0 = Rect::from_min_size(Pos2::new(r0.right(), avail_r.top()), Vec2::new(6.0, avail_r.height()));
+    let div0_resp = ui.interact(div0, ui.id().with("hdr_div0"), egui::Sense::drag());
+    if div0_resp.hovered() || div0_resp.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    if div0_resp.dragged() {
+        w0 = (w0 + div0_resp.drag_delta().x).clamp(200.0, (total_w - 220.0).max(200.0));
+        ui.ctx().data_mut(|d| d.insert_temp(split_id0, w0));
+    }
+    ui.painter().rect_filled(
+        div0,
+        0.0,
+        if div0_resp.hovered() || div0_resp.dragged() {
+            Color32::from_rgb(200, 215, 238)
+        } else {
+            Color32::from_rgb(225, 229, 236)
+        },
+    );
+
+    let r1 = Rect::from_min_size(Pos2::new(div0.right(), avail_r.top()), Vec2::new(w1, avail_r.height()));
+    let mut col0_ui = ui.new_child(egui::UiBuilder::new().max_rect(r0));
+    let mut col1_ui = ui.new_child(egui::UiBuilder::new().max_rect(r1));
+    let mut col2_ui_opt = if has_col2 {
+        let div1 = Rect::from_min_size(Pos2::new(r1.right(), avail_r.top()), Vec2::new(6.0, avail_r.height()));
+        let div1_resp = ui.interact(div1, ui.id().with("hdr_div1"), egui::Sense::drag());
+        if div1_resp.hovered() || div1_resp.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        if div1_resp.dragged() {
+            w1 = (w1 + div1_resp.drag_delta().x).clamp(220.0, (total_w - w0 - 180.0).max(220.0));
+            ui.ctx().data_mut(|d| d.insert_temp(split_id1, w1));
+        }
+        ui.painter().rect_filled(
+            div1,
+            0.0,
+            if div1_resp.hovered() || div1_resp.dragged() {
+                Color32::from_rgb(200, 215, 238)
+            } else {
+                Color32::from_rgb(225, 229, 236)
+            },
+        );
+        let w2 = (avail_r.right() - div1.right()).max(160.0);
+        let r2 = Rect::from_min_size(Pos2::new(div1.right(), avail_r.top()), Vec2::new(w2, avail_r.height()));
+        Some(ui.new_child(egui::UiBuilder::new().max_rect(r2)))
+    } else {
+        None
+    };
+    {
         if kind == DatasetKind::Segy {
-            cols[0].group(|ui| {
+            col0_ui.group(|ui| {
                 ui.horizontal(|ui| {
                     ui.heading("EBCDIC Textual Header");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -775,7 +848,7 @@ pub fn render_headers_view(
                 });
             });
         } else {
-            cols[0].group(|ui| {
+            col0_ui.group(|ui| {
                 ui.horizontal(|ui| {
                     ui.heading(format!("{} Structure & Hierarchy", kind.label()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -821,14 +894,14 @@ pub fn render_headers_view(
 
                 if let Some(ref json) = inspection.raw_metadata_json {
                     ui.add_space(8.0);
-                    ui.heading("Metadata Attributes / Schema JSON");
-                    let mut json_view = json.clone();
+                    ui.label(RichText::new("Metadata Attributes / Schema JSON (read-only)").strong().size(12.5));
+                    let mut json_ro = json.as_str();
                     egui::ScrollArea::vertical()
                         .id_salt("insp_json_scroll")
                         .max_height(220.0)
                         .show(ui, |ui| {
                             ui.add(
-                                egui::TextEdit::multiline(&mut json_view)
+                                egui::TextEdit::multiline(&mut json_ro)
                                     .font(egui::TextStyle::Monospace)
                                     .desired_rows(12)
                                     .desired_width(f32::INFINITY),
@@ -838,7 +911,7 @@ pub fn render_headers_view(
             });
         }
 
-        cols[1].group(|ui| {
+        col1_ui.group(|ui| {
             let page_start = *trace_page * PAGE_SIZE;
             ui.horizontal(|ui| {
                 let title = if kind == DatasetKind::Segy {
@@ -846,24 +919,49 @@ pub fn render_headers_view(
                 } else {
                     format!("Coordinate & Trace Index ({} traces)", vol.n_traces)
                 };
-                ui.heading(title);
+                ui.label(RichText::new(title).strong().size(12.5));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("▶").on_hover_text("Next page").clicked() && *trace_page + 1 < total_pages {
+                    if ui
+                        .small_button(egui_phosphor::regular::CARET_RIGHT)
+                        .on_hover_text("Next page")
+                        .clicked()
+                        && *trace_page + 1 < total_pages
+                    {
                         *trace_page += 1;
                     }
                     ui.label(
                         RichText::new(format!("Page {}/{}", *trace_page + 1, total_pages))
                             .size(11.0),
                     );
-                    if ui.small_button("◀").on_hover_text("Previous page").clicked() && *trace_page > 0 {
+                    if ui
+                        .small_button(egui_phosphor::regular::CARET_LEFT)
+                        .on_hover_text("Previous page")
+                        .clicked()
+                        && *trace_page > 0
+                    {
                         *trace_page -= 1;
+                    }
+                    if vol.n_traces > 0 {
+                        let mut jump_val = selected_trace.unwrap_or(page_start).min(vol.n_traces - 1);
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut jump_val)
+                                    .range(0..=vol.n_traces - 1)
+                                    .prefix("#"),
+                            )
+                            .on_hover_text("Jump to trace #")
+                            .changed()
+                        {
+                            *selected_trace = Some(jump_val);
+                            *trace_page = jump_val / PAGE_SIZE;
+                        }
                     }
                 });
             });
             ui.label(
                 RichText::new("Out-of-core paged view — click a row to load & inspect trace samples")
                     .size(10.5)
-                    .color(Color32::GRAY),
+                    .color(Color32::from_rgb(98, 108, 124)),
             );
             let page_hdrs = vol
                 .read_trace_headers_page(page_start, PAGE_SIZE)
@@ -872,7 +970,7 @@ pub fn render_headers_view(
                 .id_salt("trace_hdr_scroll")
                 .max_height(520.0)
                 .show(ui, |ui| {
-                egui::Grid::new("trace_hdr_table").striped(true).show(ui, |ui| {
+                egui::Grid::new("trace_hdr_table").striped(false).show(ui, |ui| {
                     for h in ["#", "Seq", "Inline", "Xline", "CDP", "Offset", "CDP_X", "CDP_Y", "Elev"] {
                         ui.strong(h);
                     }
@@ -880,39 +978,44 @@ pub fn render_headers_view(
                     for (local_i, th) in page_hdrs.iter().enumerate() {
                         let ti = page_start + local_i;
                         let is_sel = *selected_trace == Some(ti);
-                        let fmt_cell = |v: i32| {
-                            let txt = format!("{}", v);
-                            if is_sel {
-                                RichText::new(txt).background_color(Color32::from_rgb(153, 255, 102)).color(Color32::BLACK)
-                            } else {
-                                RichText::new(txt)
+                        let cells = [
+                            ti as i32,
+                            th.trace_seq_line,
+                            th.inline_no,
+                            th.crossline_no,
+                            th.cdp,
+                            th.offset,
+                            th.cdp_x,
+                            th.cdp_y,
+                            th.receiver_elev,
+                        ];
+                        let mut row_clicked = false;
+                        for v in cells {
+                            let resp = ui.add(
+                                egui::Button::new(
+                                    RichText::new(format!("{v}"))
+                                        .size(11.0)
+                                        .color(if is_sel {
+                                            Color32::from_rgb(0, 82, 164)
+                                        } else {
+                                            Color32::from_rgb(42, 49, 61)
+                                        }),
+                                )
+                                .fill(if is_sel {
+                                    Color32::from_rgb(220, 232, 248)
+                                } else if local_i % 2 == 1 {
+                                    Color32::from_rgb(246, 248, 251)
+                                } else {
+                                    Color32::TRANSPARENT
+                                })
+                                .frame(false)
+                                .min_size(Vec2::new(48.0, 18.0)),
+                            );
+                            if resp.clicked() {
+                                row_clicked = true;
                             }
-                        };
-                        if ui.selectable_label(is_sel, fmt_cell(ti as i32)).clicked() {
-                            *selected_trace = if is_sel { None } else { Some(ti) };
                         }
-                        if ui.selectable_label(is_sel, fmt_cell(th.trace_seq_line)).clicked() {
-                            *selected_trace = if is_sel { None } else { Some(ti) };
-                        }
-                        if ui.selectable_label(is_sel, fmt_cell(th.inline_no)).clicked() {
-                            *selected_trace = if is_sel { None } else { Some(ti) };
-                        }
-                        if ui.selectable_label(is_sel, fmt_cell(th.crossline_no)).clicked() {
-                            *selected_trace = if is_sel { None } else { Some(ti) };
-                        }
-                        if ui.selectable_label(is_sel, fmt_cell(th.cdp)).clicked() {
-                            *selected_trace = if is_sel { None } else { Some(ti) };
-                        }
-                        if ui.selectable_label(is_sel, fmt_cell(th.offset)).clicked() {
-                            *selected_trace = if is_sel { None } else { Some(ti) };
-                        }
-                        if ui.selectable_label(is_sel, fmt_cell(th.cdp_x)).clicked() {
-                            *selected_trace = if is_sel { None } else { Some(ti) };
-                        }
-                        if ui.selectable_label(is_sel, fmt_cell(th.cdp_y)).clicked() {
-                            *selected_trace = if is_sel { None } else { Some(ti) };
-                        }
-                        if ui.selectable_label(is_sel, fmt_cell(th.receiver_elev)).clicked() {
+                        if row_clicked {
                             *selected_trace = if is_sel { None } else { Some(ti) };
                         }
                         ui.end_row();
@@ -922,10 +1025,10 @@ pub fn render_headers_view(
         });
 
         if let Some(ti) = *selected_trace {
-            if cols.len() > 2 {
-                render_trace_samples_col(&mut cols[2], vol, selected_trace, cached_trace, ti);
+            if let Some(ref mut c2) = col2_ui_opt {
+                render_trace_samples_col(c2, vol, selected_trace, cached_trace, ti);
             }
         }
-    });
+    }
     filter_changed
 }
