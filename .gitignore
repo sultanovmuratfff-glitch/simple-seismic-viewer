@@ -12,6 +12,8 @@ perf.data*
 
 # Release & packaging outputs
 /dist/
+/site/
+/.venv-docs/
 /release-artifacts/
 *.dmg
 *.app/

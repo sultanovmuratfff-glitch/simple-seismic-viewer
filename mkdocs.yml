@@ -1,0 +1,92 @@
+# Simple Seismic Viewer — Documentation Configuration (MkDocs Material)
+# When migrating from Gitea to GitHub Pages, update only the 4 URL fields below.
+site_name: Simple Seismic Viewer
+site_description: Open, explore, and compare 2D, 3D, and 4D seismic datasets — on your laptop, your HPC cluster, or cloud storage.
+site_url: http://127.0.0.1:4400/
+repo_name: murellos/ViscopuppyViewer
+repo_url: http://localhost:3000/murellos/ViscopuppyViewer
+edit_uri: _edit/main/docs/
+
+copyright: Simple Seismic Viewer · MIT License
+
+theme:
+  name: material
+  custom_dir: docs/overrides
+  language: en
+  logo: assets/logo-badge.png
+  favicon: assets/favicon.png
+  palette:
+    scheme: default
+    primary: custom
+    accent: custom
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.instant
+    - navigation.tracking
+    - navigation.footer
+    - navigation.top
+    - content.tabs.link
+    - content.code.copy
+    - content.code.annotate
+    - search.suggest
+    - search.highlight
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - def_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.keys
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+
+plugins:
+  - search
+  - glightbox
+
+extra_css:
+  - stylesheets/extra.css
+
+nav:
+  - Home: index.md
+  - Get started:
+      - Install: get-started/install.md
+      - Your first survey in 5 minutes: get-started/first-survey.md
+      - Interface tour: get-started/interface-tour.md
+  - Workflows:
+      - Open a SEG-Y and fix its geometry: workflows/segy-geometry.md
+      - View data on an HPC cluster: workflows/hpc-cluster.md
+      - Open data from cloud storage: workflows/cloud-storage.md
+      - Compare two processing runs: workflows/compare-runs.md
+      - Watch FWI / RTM iterations live (4D): workflows/4d-live.md
+      - Quick trace QC (spectrum, AGC, bandpass): workflows/trace-qc.md
+      - Workspaces and linked views: workflows/workspaces.md
+  - Reference:
+      - Formats and SEG-Y header bytes: reference/formats-segy.md
+      - Settings (cache, storage, network): reference/settings.md
+      - Keyboard, mouse & trackpad: reference/shortcuts.md
+      - Glossary: reference/glossary.md
+      - Known limitations: reference/limitations.md
+  - Help:
+      - Troubleshooting & FAQ: help/troubleshooting.md
+      - Privacy & data security: help/privacy.md
+      - Get help & report a bug: help/support.md
+  - For developers:
+      - Architecture: developers/architecture.md
+      - Build from source: developers/build-from-source.md
+      - Contributing & docs authoring: developers/contributing.md
+      - GitHub release checklist: developers/releasing.md
+      - Changelog: developers/changelog.md

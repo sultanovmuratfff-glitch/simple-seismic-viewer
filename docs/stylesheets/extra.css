@@ -1,0 +1,102 @@
+/* Brand palette matching Simple Seismic Viewer (#0052a4) — light theme only */
+:root,
+[data-md-color-scheme="default"] {
+  --md-primary-fg-color: #0052a4;
+  --md-primary-fg-color--light: #2b73bd;
+  --md-primary-fg-color--dark: #003a75;
+  --md-accent-fg-color: #0066cc;
+}
+
+/* Single-row header layout: logo + title + inline tabs + search + repo */
+.ssv-header-title {
+  flex: 0 0 auto !important;
+  margin-right: 0.75rem;
+}
+
+.ssv-inline-tabs {
+  display: flex;
+  align-items: center;
+  gap: 0.2rem;
+  list-style: none;
+  margin: 0 auto 0 0.25rem;
+  padding: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.ssv-inline-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.ssv-inline-tabs__link {
+  display: inline-block;
+  padding: 0.35rem 0.6rem;
+  border-radius: 4px;
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.82);
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.ssv-inline-tabs__link:hover {
+  color: #ffffff;
+  background-color: rgba(255, 255, 255, 0.12);
+}
+
+.ssv-inline-tabs__item--active .ssv-inline-tabs__link {
+  color: #ffffff;
+  font-weight: 600;
+  background-color: rgba(255, 255, 255, 0.18);
+}
+
+/* Keep search compact so all items fit comfortably in one row */
+@media screen and (min-width: 76.25em) {
+  .md-search__inner {
+    width: 10.5rem;
+  }
+  .md-header__source {
+    width: auto;
+    max-width: 11rem;
+  }
+}
+
+/* Hide inline tabs on narrow screens where the drawer menu takes over */
+@media screen and (max-width: 76.2344em) {
+  .ssv-inline-tabs {
+    display: none;
+  }
+  .ssv-header-title {
+    flex: 1 1 auto !important;
+  }
+}
+
+/* Home hero */
+.ssv-hero {
+  text-align: center;
+  margin: 0.5rem 0 1.75rem;
+}
+
+.ssv-hero h1 {
+  margin-bottom: 0.4rem;
+}
+
+.ssv-hero p.ssv-tagline {
+  font-size: 1.15rem;
+  opacity: 0.88;
+  max-width: 44rem;
+  margin: 0 auto 1.25rem;
+}
+
+.ssv-hero-actions {
+  display: flex;
+  gap: 0.75rem;
+  justify-content: center;
+  flex-wrap: wrap;
+  margin-bottom: 1.5rem;
+}
+
+.ssv-hero img {
+  border-radius: 8px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.14);
+}

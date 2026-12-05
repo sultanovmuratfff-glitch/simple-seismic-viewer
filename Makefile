@@ -3,7 +3,9 @@ TARGET ?= all
 MACOS_ARCH ?= arm64
 OUT_DIR ?= dist
 
-.PHONY: check test release clean
+DOCS_PORT ?= 4400
+
+.PHONY: check test release docs-build docs-serve clean
 
 check:
 	cargo check --locked
@@ -13,6 +15,12 @@ test:
 
 release:
 	./scripts/build-release.sh --target "$(TARGET)" --version "$(VERSION)" --macos-arch "$(MACOS_ARCH)" --out "$(OUT_DIR)"
+
+docs-build:
+	./scripts/serve-docs.sh --build
+
+docs-serve:
+	./scripts/serve-docs.sh --port "$(DOCS_PORT)"
 
 clean:
 	rm -rf "$(OUT_DIR)"
