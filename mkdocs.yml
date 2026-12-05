@@ -65,6 +65,42 @@ plugins:
           default: true
           name: English
           build: true
+        - locale: ru
+          name: Русский
+          build: true
+          site_description: Открывайте, исследуйте и сравнивайте 2D, 3D и 4D сейсмические данные — на ноутбуке, HPC-кластере или в облачном хранилище.
+          theme:
+            language: ru
+          nav_translations:
+            Home: Главная
+            Get started: Начало работы
+            Install: Установка
+            Your first survey in 5 minutes: Первая съёмка за 5 минут
+            Interface tour: Обзор интерфейса
+            Workflows: Рабочие сценарии
+            Open a SEG-Y and fix its geometry: Открытие SEG-Y и настройка геометрии
+            View data on an HPC cluster: Работа с данными на HPC-кластере
+            Open data from cloud storage: Открытие данных из облака
+            Compare two processing runs: Сравнение двух прогонов обработки
+            Watch FWI / RTM iterations live (4D): Наблюдение за итерациями FWI / RTM в реальном времени (4D)
+            Quick trace QC (spectrum, AGC, bandpass): Быстрый QC трасс (спектр, AGC, полосовой фильтр)
+            Workspaces and linked views: Рабочие области и связанные окна
+            Reference: Справочник
+            Formats and SEG-Y header bytes: Форматы и байты заголовков SEG-Y
+            Settings (cache, storage, network): Настройки (кэш, хранилище, сеть)
+            Keyboard, mouse & trackpad: Клавиатура, мышь и трекпад
+            Glossary: Глоссарий
+            Known limitations: Известные ограничения
+            Help: Помощь
+            Troubleshooting & FAQ: Решение проблем и FAQ
+            Privacy & data security: Приватность и безопасность данных
+            Get help & report a bug: Помощь и сообщение об ошибке
+            For developers: Для разработчиков
+            Architecture: Архитектура
+            Build from source: Сборка из исходников
+            Contributing & docs authoring: Участие в разработке и документации
+            GitHub release checklist: Чек-лист релиза на GitHub
+            Changelog: История изменений
         - locale: cu
           name: Меджусловјанскы
           build: true
@@ -137,6 +173,186 @@ plugins:
             Contributing & docs authoring: 参与贡献与文档编写
             GitHub release checklist: GitHub 发布检查清单
             Changelog: 更新日志
+        - locale: ja
+          name: 日本語
+          build: true
+          site_description: ノートPC、HPCクラスタ、クラウドストレージ上の 2D・3D・4D 地震データを瞬時に開き、探索・比較できます。
+          theme:
+            language: ja
+          nav_translations:
+            Home: ホーム
+            Get started: はじめに
+            Install: インストール
+            Your first survey in 5 minutes: 5分で最初のデータを開く
+            Interface tour: インターフェース案内
+            Workflows: ワークフロー
+            Open a SEG-Y and fix its geometry: SEG-Y を開きジオメトリを修正する
+            View data on an HPC cluster: HPC クラスタ上のデータを表示
+            Open data from cloud storage: クラウドストレージから開く
+            Compare two processing runs: 2つの処理結果を比較
+            Watch FWI / RTM iterations live (4D): FWI / RTM 反復をライブ監視 (4D)
+            Quick trace QC (spectrum, AGC, bandpass): クイックトレース QC（スペクトル・AGC・バンドパス）
+            Workspaces and linked views: ワークスペースと連動ビュー
+            Reference: リファレンス
+            Formats and SEG-Y header bytes: 対応形式と SEG-Y ヘッダーバイト
+            Settings (cache, storage, network): 設定（キャッシュ・ストレージ・ネットワーク）
+            Keyboard, mouse & trackpad: キーボード・マウス・トラックパッド
+            Glossary: 用語集
+            Known limitations: 既知の制限事項
+            Help: ヘルプ
+            Troubleshooting & FAQ: トラブルシューティングと FAQ
+            Privacy & data security: プライバシーとデータセキュリティ
+            Get help & report a bug: ヘルプとバグ報告
+            For developers: 開発者向け
+            Architecture: アーキテクチャ
+            Build from source: ソースからビルド
+            Contributing & docs authoring: コントリビューションとドキュメント作成
+            GitHub release checklist: GitHub リリースチェックリスト
+            Changelog: 変更履歴
+        - locale: es
+          name: Español
+          build: true
+          site_description: Abre, explora y compara volúmenes sísmicos 2D, 3D y 4D en segundos — en tu portátil, clúster HPC o almacenamiento en la nube.
+          theme:
+            language: es
+          nav_translations:
+            Home: Inicio
+            Get started: Primeros pasos
+            Install: Instalación
+            Your first survey in 5 minutes: Tu primer cubo sísmico en 5 minutos
+            Interface tour: Recorrido por la interfaz
+            Workflows: Flujos de trabajo
+            Open a SEG-Y and fix its geometry: Abrir un SEG-Y y corregir su geometría
+            View data on an HPC cluster: Ver datos en un clúster HPC
+            Open data from cloud storage: Abrir datos desde la nube
+            Compare two processing runs: Comparar dos corridas de procesamiento
+            Watch FWI / RTM iterations live (4D): Seguir iteraciones FWI / RTM en vivo (4D)
+            Quick trace QC (spectrum, AGC, bandpass): QC rápido de trazas (espectro, AGC, pasabanda)
+            Workspaces and linked views: Espacios de trabajo y vistas enlazadas
+            Reference: Referencia
+            Formats and SEG-Y header bytes: Formatos y bytes de encabezado SEG-Y
+            Settings (cache, storage, network): Ajustes (caché, almacenamiento, red)
+            Keyboard, mouse & trackpad: Teclado, ratón y trackpad
+            Glossary: Glosario
+            Known limitations: Limitaciones conocidas
+            Help: Ayuda
+            Troubleshooting & FAQ: Solución de problemas y preguntas frecuentes
+            Privacy & data security: Privacidad y seguridad de datos
+            Get help & report a bug: Obtener ayuda y reportar un error
+            For developers: Para desarrolladores
+            Architecture: Arquitectura
+            Build from source: Compilar desde el código fuente
+            Contributing & docs authoring: Contribuir y redactar documentación
+            GitHub release checklist: Lista de verificación de lanzamiento en GitHub
+            Changelog: Registro de cambios
+        - locale: pt
+          name: Português (BR)
+          build: true
+          site_description: Abra, explore e compare dados sísmicos 2D, 3D e 4D em segundos — no seu notebook, cluster HPC ou nuvem.
+          theme:
+            language: pt
+          nav_translations:
+            Home: Início
+            Get started: Primeiros passos
+            Install: Instalação
+            Your first survey in 5 minutes: Seu primeiro dado sísmico em 5 minutos
+            Interface tour: Tour pela interface
+            Workflows: Fluxos de trabalho
+            Open a SEG-Y and fix its geometry: Abrir um SEG-Y e corrigir a geometria
+            View data on an HPC cluster: Visualizar dados em um cluster HPC
+            Open data from cloud storage: Abrir dados da nuvem
+            Compare two processing runs: Comparar dois processamentos
+            Watch FWI / RTM iterations live (4D): Acompanhar iterações FWI / RTM ao vivo (4D)
+            Quick trace QC (spectrum, AGC, bandpass): QC rápido de traços (espectro, AGC, passa-banda)
+            Workspaces and linked views: Espaços de trabalho e janelas vinculadas
+            Reference: Referência
+            Formats and SEG-Y header bytes: Formatos e bytes de cabeçalho SEG-Y
+            Settings (cache, storage, network): Configurações (cache, armazenamento, rede)
+            Keyboard, mouse & trackpad: Teclado, mouse e trackpad
+            Glossary: Glossário
+            Known limitations: Limitações conhecidas
+            Help: Ajuda
+            Troubleshooting & FAQ: Solução de problemas e FAQ
+            Privacy & data security: Privacidade e segurança de dados
+            Get help & report a bug: Obter ajuda e reportar um bug
+            For developers: Para desenvolvedores
+            Architecture: Arquitetura
+            Build from source: Compilar a partir do código-fonte
+            Contributing & docs authoring: Contribuir e escrever documentação
+            GitHub release checklist: Checklist de release no GitHub
+            Changelog: Histórico de alterações
+        - locale: fr
+          name: Français
+          build: true
+          site_description: Ouvrez, explorez et comparez des données sismiques 2D, 3D et 4D en quelques secondes — sur votre ordinateur, cluster HPC ou stockage cloud.
+          theme:
+            language: fr
+          nav_translations:
+            Home: Accueil
+            Get started: Démarrer
+            Install: Installation
+            Your first survey in 5 minutes: Votre premier levé en 5 minutes
+            Interface tour: Visite de l'interface
+            Workflows: Scénarios d'usage
+            Open a SEG-Y and fix its geometry: Ouvrir un SEG-Y et corriger sa géométrie
+            View data on an HPC cluster: Visualiser des données sur un cluster HPC
+            Open data from cloud storage: Ouvrir des données depuis le cloud
+            Compare two processing runs: Comparer deux traitements
+            Watch FWI / RTM iterations live (4D): Suivre les itérations FWI / RTM en direct (4D)
+            Quick trace QC (spectrum, AGC, bandpass): QC rapide de traces (spectre, AGC, passe-bande)
+            Workspaces and linked views: Espaces de travail et vues synchronisées
+            Reference: Référence
+            Formats and SEG-Y header bytes: Formats et octets d'en-tête SEG-Y
+            Settings (cache, storage, network): Paramètres (cache, stockage, réseau)
+            Keyboard, mouse & trackpad: Clavier, souris et trackpad
+            Glossary: Glossaire
+            Known limitations: Limitations connues
+            Help: Aide
+            Troubleshooting & FAQ: Dépannage et FAQ
+            Privacy & data security: Confidentialité et sécurité des données
+            Get help & report a bug: Obtenir de l'aide et signaler un bug
+            For developers: Développeurs
+            Architecture: Architecture
+            Build from source: Compiler depuis les sources
+            Contributing & docs authoring: Contribuer et rédiger la documentation
+            GitHub release checklist: Checklist de publication GitHub
+            Changelog: Journal des modifications
+        - locale: id
+          name: Bahasa Indonesia
+          build: true
+          site_description: Buka, jelajahi, dan bandingkan data seismik 2D, 3D, dan 4D dalam hitungan detik — di laptop, klaster HPC, atau penyimpanan cloud Anda.
+          theme:
+            language: id
+          nav_translations:
+            Home: Beranda
+            Get started: Mulai cepat
+            Install: Instalasi
+            Your first survey in 5 minutes: Survei pertama Anda dalam 5 menit
+            Interface tour: Tur antarmuka
+            Workflows: Alur kerja
+            Open a SEG-Y and fix its geometry: Buka SEG-Y dan perbaiki geometrinya
+            View data on an HPC cluster: Lihat data di klaster HPC
+            Open data from cloud storage: Buka data dari penyimpanan cloud
+            Compare two processing runs: Bandingkan dua hasil pemrosesan
+            Watch FWI / RTM iterations live (4D): Pantau iterasi FWI / RTM secara langsung (4D)
+            Quick trace QC (spectrum, AGC, bandpass): QC trace cepat (spektrum, AGC, bandpass)
+            Workspaces and linked views: Ruang kerja dan tampilan terhubung
+            Reference: Referensi
+            Formats and SEG-Y header bytes: Format dan byte header SEG-Y
+            Settings (cache, storage, network): Pengaturan (cache, penyimpanan, jaringan)
+            Keyboard, mouse & trackpad: Keyboard, mouse & trackpad
+            Glossary: Glosarium
+            Known limitations: Keterbatasan yang diketahui
+            Help: Bantuan
+            Troubleshooting & FAQ: Pemecahan masalah & FAQ
+            Privacy & data security: Privasi & keamanan data
+            Get help & report a bug: Dapatkan bantuan & laporkan bug
+            For developers: Untuk pengembang
+            Architecture: Arsitektur
+            Build from source: Bangun dari kode sumber
+            Contributing & docs authoring: Berkontribusi & menulis dokumentasi
+            GitHub release checklist: Daftar periksa rilis GitHub
+            Changelog: Catatan perubahan
 
 extra_css:
   - stylesheets/extra.css
