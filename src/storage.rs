@@ -9,7 +9,11 @@ use eframe::egui;
 use memmap2::Mmap;
 
 use crate::cache::CacheManager;
-use crate::segy::{BinaryHeader, Slice2D, SliceAxis, TraceHeader};
+use crate::segy::{
+    read_i16_endian, read_i32_endian, BinaryHeader, Endian, EndianChoice, SegyHeaderMapping,
+    SegyReadSettings, Slice2D, SliceAxis, TraceHeader,
+};
+use crate::segy_detect::{EndianSource, GeometryCandidate, SettingsPreview};
 
 static NEXT_VOLUME_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -244,9 +248,13 @@ impl SegyHeaderField {
     }
 
     pub fn label(&self) -> String {
+        self.label_with(&SegyHeaderMapping::STANDARD)
+    }
+
+    pub fn label_with(&self, mapping: &SegyHeaderMapping) -> String {
         match self {
-            Self::Inline => "Inline (189)".to_string(),
-            Self::Crossline => "Crossline (193)".to_string(),
+            Self::Inline => format!("Inline ({})", mapping.inline.byte_1based),
+            Self::Crossline => format!("Crossline ({})", mapping.crossline.byte_1based),
             Self::Offset => "Offset (37)".to_string(),
             Self::Cdp => "CDP (21)".to_string(),
             Self::CdpTrace => "CDP Trace (25)".to_string(),
@@ -258,8 +266,8 @@ impl SegyHeaderField {
             Self::SourceY => "Source Y (77)".to_string(),
             Self::GroupX => "Group X (81)".to_string(),
             Self::GroupY => "Group Y (85)".to_string(),
-            Self::CdpX => "CDP X (181)".to_string(),
-            Self::CdpY => "CDP Y (185)".to_string(),
+            Self::CdpX => format!("CDP X ({})", mapping.cdp_x.byte_1based),
+            Self::CdpY => format!("CDP Y ({})", mapping.cdp_y.byte_1based),
             Self::Custom {
                 name,
                 byte_offset_1based,
@@ -280,14 +288,18 @@ impl SegyHeaderField {
 
     #[inline]
     pub fn read_from_raw(&self, raw: &[u8; 240]) -> i32 {
-        let read_i32 = |off0: usize| -> i32 {
-            let o = off0.min(236);
-            i32::from_be_bytes([raw[o], raw[o + 1], raw[o + 2], raw[o + 3]])
-        };
-        let read_i16 = |off0: usize| -> i32 {
-            let o = off0.min(238);
-            i16::from_be_bytes([raw[o], raw[o + 1]]) as i32
-        };
+        self.read_from_raw_with(raw, &SegyHeaderMapping::STANDARD, Endian::Big)
+    }
+
+    #[inline]
+    pub fn read_from_raw_with(
+        &self,
+        raw: &[u8; 240],
+        mapping: &SegyHeaderMapping,
+        endian: Endian,
+    ) -> i32 {
+        let read_i32 = |off0: usize| -> i32 { read_i32_endian(raw, off0.min(236), endian) };
+        let read_i16 = |off0: usize| -> i32 { read_i16_endian(raw, off0.min(238), endian) as i32 };
         match self {
             Self::FieldRecord => read_i32(8),
             Self::TraceNumber => read_i32(12),
@@ -300,10 +312,10 @@ impl SegyHeaderField {
             Self::SourceY => read_i32(76),
             Self::GroupX => read_i32(80),
             Self::GroupY => read_i32(84),
-            Self::CdpX => read_i32(180),
-            Self::CdpY => read_i32(184),
-            Self::Inline => read_i32(188),
-            Self::Crossline => read_i32(192),
+            Self::CdpX => mapping.cdp_x.read_i32(raw, endian),
+            Self::CdpY => mapping.cdp_y.read_i32(raw, endian),
+            Self::Inline => mapping.inline.read_i32(raw, endian),
+            Self::Crossline => mapping.crossline.read_i32(raw, endian),
             Self::Custom {
                 byte_offset_1based,
                 kind,
@@ -917,6 +929,29 @@ pub trait VolumeSource: Send + Sync {
 
     fn apply_segy_filter(&self, _filter: SegyDimensionFilter) -> Result<VolumeMetadata, String> {
         Err("Header filtering is only supported for SEG-Y volumes.".to_string())
+    }
+
+    fn segy_read_settings(&self) -> Option<(SegyReadSettings, Endian, EndianSource)> {
+        None
+    }
+
+    fn segy_detected_candidate(&self) -> Option<GeometryCandidate> {
+        None
+    }
+
+    fn segy_preview_settings(&self, _settings: SegyReadSettings) -> Result<SettingsPreview, String> {
+        Err("Geometry & byte-order preview is only supported for SEG-Y volumes.".to_string())
+    }
+
+    fn segy_auto_detect(&self, _endian: EndianChoice) -> Result<Vec<GeometryCandidate>, String> {
+        Err("Geometry auto-detection is only supported for SEG-Y volumes.".to_string())
+    }
+
+    fn segy_reopen_with_settings(
+        &self,
+        _settings: SegyReadSettings,
+    ) -> Result<Arc<dyn VolumeSource>, String> {
+        Err("Reopening with custom settings is only supported for SEG-Y volumes.".to_string())
     }
 }
 

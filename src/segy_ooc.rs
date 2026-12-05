@@ -5,7 +5,15 @@ use std::sync::{Arc, RwLock};
 use async_trait::async_trait;
 
 use crate::cache::CacheManager;
-use crate::segy::{ebcdic_to_ascii, ibm_to_ieee, BinaryHeader, Slice2D, SliceAxis, TraceHeader};
+use crate::segy::{
+    ebcdic_to_ascii, ibm_to_ieee, BinaryHeader, Endian, EndianChoice, SegyHeaderMapping,
+    SegyReadSettings, Slice2D, SliceAxis, TraceHeader,
+};
+pub use crate::segy_detect::bytes_per_sample_for_format;
+use crate::segy_detect::{
+    detect_endianness, detect_geometry_bytes, sample_format_name, summarize_preview_headers,
+    trace_data_start_offset, EndianSource, GeometryCandidate, SettingsPreview,
+};
 use crate::storage::{
     next_volume_id, ByteStore, CancelToken, DatasetInspection, DatasetKind, DuplicatePolicy,
     GeometryStatus, HeaderFilterOp, SegyDimensionFilter, SegyHeaderField, SegyHeaderFilterRule,
@@ -235,69 +243,212 @@ impl GridLayout {
     }
 }
 
-pub fn bytes_per_sample_for_format(fmt: i16) -> Result<usize, String> {
-    match fmt {
-        1 | 2 | 5 => Ok(4),
-        3 => Ok(2),
-        8 => Ok(1),
-        _ => Err(format!("Unsupported SEG-Y sample format code: {fmt}")),
-    }
+#[inline]
+pub fn decode_sample_at(bytes: &[u8], fmt: i16) -> f32 {
+    decode_sample_at_endian(bytes, fmt, Endian::Big)
 }
 
 #[inline]
-pub fn decode_sample_at(bytes: &[u8], fmt: i16) -> f32 {
-    match fmt {
-        1 => {
-            let u = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-            ibm_to_ieee(u)
-        }
-        2 => i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as f32,
-        3 => i16::from_be_bytes([bytes[0], bytes[1]]) as f32,
-        5 => f32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
-        8 => (bytes[0] as i8) as f32,
+pub fn decode_sample_at_endian(bytes: &[u8], fmt: i16, endian: Endian) -> f32 {
+    match (fmt, endian) {
+        (1, Endian::Big) => ibm_to_ieee(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
+        (1, Endian::Little) => ibm_to_ieee(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
+        (2, Endian::Big) => i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as f32,
+        (2, Endian::Little) => i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as f32,
+        (3, Endian::Big) => i16::from_be_bytes([bytes[0], bytes[1]]) as f32,
+        (3, Endian::Little) => i16::from_le_bytes([bytes[0], bytes[1]]) as f32,
+        (5, Endian::Big) => f32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+        (5, Endian::Little) => f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+        (6, Endian::Big) => f64::from_be_bytes([
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+        ]) as f32,
+        (6, Endian::Little) => f64::from_le_bytes([
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+        ]) as f32,
+        (8, _) => (bytes[0] as i8) as f32,
+        (9, Endian::Big) => i64::from_be_bytes([
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+        ]) as f32,
+        (9, Endian::Little) => i64::from_le_bytes([
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+        ]) as f32,
+        (10, Endian::Big) => u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as f32,
+        (10, Endian::Little) => u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as f32,
+        (11, Endian::Big) => u16::from_be_bytes([bytes[0], bytes[1]]) as f32,
+        (11, Endian::Little) => u16::from_le_bytes([bytes[0], bytes[1]]) as f32,
+        (12, Endian::Big) => u64::from_be_bytes([
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+        ]) as f32,
+        (12, Endian::Little) => u64::from_le_bytes([
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+        ]) as f32,
+        (16, _) => bytes[0] as f32,
         _ => 0.0,
     }
 }
 
 pub fn decode_samples_into(raw: &[u8], fmt: i16, out: &mut Vec<f32>) {
-    match fmt {
-        1 => {
+    decode_samples_into_endian(raw, fmt, Endian::Big, out);
+}
+
+pub fn decode_samples_into_endian(raw: &[u8], fmt: i16, endian: Endian, out: &mut Vec<f32>) {
+    match (fmt, endian) {
+        (1, Endian::Big) => {
             for c in raw.as_chunks::<4>().0 {
-                let u = u32::from_be_bytes(*c);
-                out.push(ibm_to_ieee(u));
+                out.push(ibm_to_ieee(u32::from_be_bytes(*c)));
             }
         }
-        2 => {
+        (1, Endian::Little) => {
+            for c in raw.as_chunks::<4>().0 {
+                out.push(ibm_to_ieee(u32::from_le_bytes(*c)));
+            }
+        }
+        (2, Endian::Big) => {
             for c in raw.as_chunks::<4>().0 {
                 out.push(i32::from_be_bytes(*c) as f32);
             }
         }
-        3 => {
+        (2, Endian::Little) => {
+            for c in raw.as_chunks::<4>().0 {
+                out.push(i32::from_le_bytes(*c) as f32);
+            }
+        }
+        (3, Endian::Big) => {
             for c in raw.as_chunks::<2>().0 {
                 out.push(i16::from_be_bytes(*c) as f32);
             }
         }
-        5 => {
+        (3, Endian::Little) => {
+            for c in raw.as_chunks::<2>().0 {
+                out.push(i16::from_le_bytes(*c) as f32);
+            }
+        }
+        (5, Endian::Big) => {
             for c in raw.as_chunks::<4>().0 {
                 out.push(f32::from_be_bytes(*c));
             }
         }
-        8 => {
+        (5, Endian::Little) => {
+            for c in raw.as_chunks::<4>().0 {
+                out.push(f32::from_le_bytes(*c));
+            }
+        }
+        (6, Endian::Big) => {
+            for c in raw.as_chunks::<8>().0 {
+                out.push(f64::from_be_bytes(*c) as f32);
+            }
+        }
+        (6, Endian::Little) => {
+            for c in raw.as_chunks::<8>().0 {
+                out.push(f64::from_le_bytes(*c) as f32);
+            }
+        }
+        (8, _) => {
             for &b in raw {
                 out.push((b as i8) as f32);
+            }
+        }
+        (9, Endian::Big) => {
+            for c in raw.as_chunks::<8>().0 {
+                out.push(i64::from_be_bytes(*c) as f32);
+            }
+        }
+        (9, Endian::Little) => {
+            for c in raw.as_chunks::<8>().0 {
+                out.push(i64::from_le_bytes(*c) as f32);
+            }
+        }
+        (10, Endian::Big) => {
+            for c in raw.as_chunks::<4>().0 {
+                out.push(u32::from_be_bytes(*c) as f32);
+            }
+        }
+        (10, Endian::Little) => {
+            for c in raw.as_chunks::<4>().0 {
+                out.push(u32::from_le_bytes(*c) as f32);
+            }
+        }
+        (11, Endian::Big) => {
+            for c in raw.as_chunks::<2>().0 {
+                out.push(u16::from_be_bytes(*c) as f32);
+            }
+        }
+        (11, Endian::Little) => {
+            for c in raw.as_chunks::<2>().0 {
+                out.push(u16::from_le_bytes(*c) as f32);
+            }
+        }
+        (12, Endian::Big) => {
+            for c in raw.as_chunks::<8>().0 {
+                out.push(u64::from_be_bytes(*c) as f32);
+            }
+        }
+        (12, Endian::Little) => {
+            for c in raw.as_chunks::<8>().0 {
+                out.push(u64::from_le_bytes(*c) as f32);
+            }
+        }
+        (16, _) => {
+            for &b in raw {
+                out.push(b as f32);
             }
         }
         _ => {}
     }
 }
 
-fn read_trace_header_at(store: &dyn ByteStore, trace_bytes: usize, ti: usize) -> Result<TraceHeader, String> {
-    let off = SEGY_FILE_HEADER_BYTES + (ti as u64) * (trace_bytes as u64);
+fn read_trace_header_at(
+    store: &dyn ByteStore,
+    data_start: u64,
+    trace_bytes: usize,
+    ti: usize,
+    mapping: &SegyHeaderMapping,
+    endian: Endian,
+) -> Result<TraceHeader, String> {
+    let off = data_start + (ti as u64) * (trace_bytes as u64);
     let bytes = store.read_range_sync(off, TRACE_HEADER_BYTES)?;
     let arr: [u8; 240] = bytes
         .try_into()
         .map_err(|_| "Short trace header read".to_string())?;
-    Ok(TraceHeader::from_bytes(arr))
+    Ok(TraceHeader::from_bytes_with(arr, mapping, endian))
+}
+
+fn sample_headers_for_detection(
+    store: &dyn ByteStore,
+    data_start: u64,
+    trace_bytes: usize,
+    n_traces: usize,
+) -> Result<Vec<(usize, [u8; 240])>, String> {
+    if n_traces == 0 {
+        return Ok(Vec::new());
+    }
+    let mut indices = BTreeSet::new();
+    let consec = n_traces.min(if store.is_remote() { 64 } else { 256 });
+    for i in 0..consec {
+        indices.insert(i);
+    }
+    let strided = n_traces.min(if store.is_remote() { 128 } else { 1024 });
+    if strided > 1 {
+        for s in 0..strided {
+            let ti = (s * (n_traces - 1)) / (strided - 1);
+            indices.insert(ti);
+        }
+    } else {
+        indices.insert(0);
+    }
+    let idx_vec: Vec<usize> = indices.into_iter().collect();
+    let ranges: Vec<(u64, usize)> = idx_vec
+        .iter()
+        .map(|&ti| (data_start + (ti as u64) * (trace_bytes as u64), TRACE_HEADER_BYTES))
+        .collect();
+    let bufs = store.read_ranges_sync(&ranges)?;
+    let mut out = Vec::with_capacity(bufs.len());
+    for (ti, buf) in idx_vec.into_iter().zip(bufs) {
+        if let Ok(arr) = <[u8; 240]>::try_from(buf) {
+            out.push((ti, arr));
+        }
+    }
+    Ok(out)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -386,6 +537,7 @@ fn deserialize_idx(
 #[allow(clippy::too_many_arguments)]
 fn verify_regular_probes(
     store: &dyn ByteStore,
+    data_start: u64,
     trace_bytes: usize,
     nx: usize,
     ny: usize,
@@ -394,6 +546,8 @@ fn verify_regular_probes(
     xl0: i32,
     xl_step: i32,
     inline_major: bool,
+    mapping: &SegyHeaderMapping,
+    endian: Endian,
 ) -> Result<bool, String> {
     if nx <= 1 || ny <= 1 || il_step == 0 || xl_step == 0 {
         return Ok(false);
@@ -416,7 +570,7 @@ fn verify_regular_probes(
         } else {
             iy * nx + ix
         };
-        let off = SEGY_FILE_HEADER_BYTES + (ti as u64) * (trace_bytes as u64);
+        let off = data_start + (ti as u64) * (trace_bytes as u64);
         ranges.push((off, TRACE_HEADER_BYTES));
     }
     let bufs = store.read_ranges_sync(&ranges)?;
@@ -424,7 +578,7 @@ fn verify_regular_probes(
         let arr: [u8; 240] = buf
             .try_into()
             .map_err(|_| "Short probe header read".to_string())?;
-        let th = TraceHeader::from_bytes(arr);
+        let th = TraceHeader::from_bytes_with(arr, mapping, endian);
         let exp_il = il0.wrapping_add((ix as i32).wrapping_mul(il_step));
         let exp_xl = xl0.wrapping_add((iy as i32).wrapping_mul(xl_step));
         if th.inline_no != exp_il || th.crossline_no != exp_xl {
@@ -434,19 +588,23 @@ fn verify_regular_probes(
     Ok(true)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn probe_geometry(
     store: &dyn ByteStore,
+    data_start: u64,
     trace_bytes: usize,
     n_traces: usize,
     cache_key: &str,
     cache: &CacheManager,
+    mapping: &SegyHeaderMapping,
+    endian: Endian,
 ) -> Result<GridLayout, String> {
     if n_traces <= 1 {
         return Ok(GridLayout::Line2D { n_traces });
     }
 
-    let h0 = read_trace_header_at(store, trace_bytes, 0)?;
-    let h1 = read_trace_header_at(store, trace_bytes, 1)?;
+    let h0 = read_trace_header_at(store, data_start, trace_bytes, 0, mapping, endian)?;
+    let h1 = read_trace_header_at(store, data_start, trace_bytes, 1, mapping, endian)?;
     let il0 = h0.inline_no;
     let xl0 = h0.crossline_no;
 
@@ -456,7 +614,7 @@ fn probe_geometry(
         let mut hi = n_traces;
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            let hm = read_trace_header_at(store, trace_bytes, mid)?;
+            let hm = read_trace_header_at(store, data_start, trace_bytes, mid, mapping, endian)?;
             if hm.inline_no == il0 {
                 lo = mid + 1;
             } else {
@@ -467,11 +625,13 @@ fn probe_geometry(
         if ny_cand > 1 && n_traces.is_multiple_of(ny_cand) {
             let nx_cand = n_traces / ny_cand;
             if nx_cand > 1 {
-                let h_next_il = read_trace_header_at(store, trace_bytes, ny_cand)?;
+                let h_next_il =
+                    read_trace_header_at(store, data_start, trace_bytes, ny_cand, mapping, endian)?;
                 let il_step = h_next_il.inline_no.wrapping_sub(il0);
                 let xl_step = h1.crossline_no.wrapping_sub(xl0);
                 if verify_regular_probes(
                     store,
+                    data_start,
                     trace_bytes,
                     nx_cand,
                     ny_cand,
@@ -480,6 +640,8 @@ fn probe_geometry(
                     xl0,
                     xl_step,
                     true,
+                    mapping,
+                    endian,
                 )? {
                     return Ok(GridLayout::RegularInlineMajor {
                         nx: nx_cand,
@@ -500,7 +662,7 @@ fn probe_geometry(
         let mut hi = n_traces;
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            let hm = read_trace_header_at(store, trace_bytes, mid)?;
+            let hm = read_trace_header_at(store, data_start, trace_bytes, mid, mapping, endian)?;
             if hm.crossline_no == xl0 {
                 lo = mid + 1;
             } else {
@@ -511,11 +673,13 @@ fn probe_geometry(
         if nx_cand > 1 && n_traces.is_multiple_of(nx_cand) {
             let ny_cand = n_traces / nx_cand;
             if ny_cand > 1 {
-                let h_next_xl = read_trace_header_at(store, trace_bytes, nx_cand)?;
+                let h_next_xl =
+                    read_trace_header_at(store, data_start, trace_bytes, nx_cand, mapping, endian)?;
                 let il_step = h1.inline_no.wrapping_sub(il0);
                 let xl_step = h_next_xl.crossline_no.wrapping_sub(xl0);
                 if verify_regular_probes(
                     store,
+                    data_start,
                     trace_bytes,
                     nx_cand,
                     ny_cand,
@@ -524,6 +688,8 @@ fn probe_geometry(
                     xl0,
                     xl_step,
                     false,
+                    mapping,
+                    endian,
                 )? {
                     return Ok(GridLayout::RegularXlineMajor {
                         nx: nx_cand,
@@ -548,7 +714,7 @@ fn probe_geometry(
             (s * (n_traces - 1)) / (probe_n - 1)
         };
         probe_ranges.push((
-            SEGY_FILE_HEADER_BYTES + (ti as u64) * (trace_bytes as u64),
+            data_start + (ti as u64) * (trace_bytes as u64),
             TRACE_HEADER_BYTES,
         ));
     }
@@ -558,7 +724,7 @@ fn probe_geometry(
         let arr: [u8; 240] = buf
             .try_into()
             .map_err(|_| "Short 2D probe header read".to_string())?;
-        let th = TraceHeader::from_bytes(arr);
+        let th = TraceHeader::from_bytes_with(arr, mapping, endian);
         if th.inline_no != il0 {
             same_il = false;
             break;
@@ -583,10 +749,13 @@ fn probe_geometry(
         let cancel = CancelToken::new();
         let layout = scan_headers_build_index(
             store,
+            data_start,
             trace_bytes,
             n_traces,
             cache_key,
             cache,
+            mapping,
+            endian,
             progress,
             cancel,
         )?;
@@ -597,12 +766,16 @@ fn probe_geometry(
     Ok(GridLayout::IrregularFallback2D { n_traces })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_headers_build_index(
     store: &dyn ByteStore,
+    data_start: u64,
     trace_bytes: usize,
     n_traces: usize,
     cache_key: &str,
     cache: &CacheManager,
+    mapping: &SegyHeaderMapping,
+    endian: Endian,
     progress_permille: Arc<AtomicU32>,
     cancel: CancelToken,
 ) -> Result<GridLayout, String> {
@@ -619,7 +792,7 @@ fn scan_headers_build_index(
         let cnt = (n_traces - ti).min(batch_traces);
         let mut ranges = Vec::with_capacity(cnt);
         for k in 0..cnt {
-            let off = SEGY_FILE_HEADER_BYTES + ((ti + k) as u64) * (trace_bytes as u64);
+            let off = data_start + ((ti + k) as u64) * (trace_bytes as u64);
             ranges.push((off, TRACE_HEADER_BYTES));
         }
         let bufs = store.read_ranges_sync(&ranges)?;
@@ -627,7 +800,7 @@ fn scan_headers_build_index(
             let arr: [u8; 240] = buf
                 .try_into()
                 .map_err(|_| "Short trace header during indexing".to_string())?;
-            let th = TraceHeader::from_bytes(arr);
+            let th = TraceHeader::from_bytes_with(arr, mapping, endian);
             il_set.insert(th.inline_no);
             xl_set.insert(th.crossline_no);
             coords.push((th.inline_no, th.crossline_no));
@@ -679,13 +852,16 @@ fn scan_headers_build_index(
     Ok(layout)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sample_amplitude_stats(
     store: &dyn ByteStore,
+    data_start: u64,
     trace_bytes: usize,
     n_traces: usize,
     nz: usize,
     fmt: i16,
     bps: usize,
+    endian: Endian,
 ) -> Result<(f32, f32, f32, Vec<f32>), String> {
     if n_traces == 0 || nz == 0 {
         return Ok((-1.0, 1.0, 0.0, Vec::new()));
@@ -703,8 +879,7 @@ fn sample_amplitude_stats(
         } else {
             (s * (n_traces - 1)) / (sample_trace_count - 1)
         };
-        let off =
-            SEGY_FILE_HEADER_BYTES + (ti as u64) * (trace_bytes as u64) + TRACE_HEADER_BYTES as u64;
+        let off = data_start + (ti as u64) * (trace_bytes as u64) + TRACE_HEADER_BYTES as u64;
         ranges.push((off, data_bytes));
     }
 
@@ -722,7 +897,7 @@ fn sample_amplitude_stats(
 
     for raw in bufs {
         trace_buf.clear();
-        decode_samples_into(&raw, fmt, &mut trace_buf);
+        decode_samples_into_endian(&raw, fmt, endian, &mut trace_buf);
         for &v in &trace_buf {
             if v.is_finite() {
                 if v < mn {
@@ -759,6 +934,11 @@ pub struct SegyOutOfCoreSource {
     cache_key: String,
     ebcdic_text: String,
     bin_header: BinaryHeader,
+    settings: SegyReadSettings,
+    endian: Endian,
+    endian_source: EndianSource,
+    data_start: u64,
+    detected_candidate: Option<GeometryCandidate>,
     n_traces: usize,
     nz: usize,
     dt_ms: f32,
@@ -826,8 +1006,11 @@ fn summarize_header_column(field: SegyHeaderField, vals: &[i32]) -> Option<SegyH
 
 fn probe_multidim_sample(
     store: &dyn ByteStore,
+    data_start: u64,
     trace_bytes: usize,
     n_traces: usize,
+    mapping: &SegyHeaderMapping,
+    endian: Endian,
 ) -> SegyMultiDimInfo {
     let mut indices = BTreeSet::new();
     for i in 0..n_traces.min(16) {
@@ -848,7 +1031,7 @@ fn probe_multidim_sample(
     }
     let ranges: Vec<(u64, usize)> = indices
         .iter()
-        .map(|&ti| (SEGY_FILE_HEADER_BYTES + (ti as u64) * (trace_bytes as u64), TRACE_HEADER_BYTES))
+        .map(|&ti| (data_start + (ti as u64) * (trace_bytes as u64), TRACE_HEADER_BYTES))
         .collect();
     let Ok(bufs) = store.read_ranges_sync(&ranges) else {
         return SegyMultiDimInfo {
@@ -867,15 +1050,15 @@ fn probe_multidim_sample(
 
     for buf in bufs {
         if let Ok(arr) = <[u8; 240]>::try_from(buf) {
-            let il = SegyHeaderField::Inline.read_from_raw(&arr);
-            let xl = SegyHeaderField::Crossline.read_from_raw(&arr);
+            let il = SegyHeaderField::Inline.read_from_raw_with(&arr, mapping, endian);
+            let xl = SegyHeaderField::Crossline.read_from_raw_with(&arr, mapping, endian);
             let cnt = il_xl_counts.entry((il, xl)).or_insert(0);
             *cnt += 1;
             if *cnt > max_fold {
                 max_fold = *cnt;
             }
             for (fi, f) in fields.iter().enumerate() {
-                col_vals[fi].push(f.read_from_raw(&arr));
+                col_vals[fi].push(f.read_from_raw_with(&arr, mapping, endian));
             }
         }
     }
@@ -895,12 +1078,46 @@ fn probe_multidim_sample(
     }
 }
 
+fn resolve_endian_for_store(
+    store: &dyn ByteStore,
+    bin_raw: &[u8; 400],
+    choice: EndianChoice,
+) -> (Endian, EndianSource) {
+    match choice {
+        EndianChoice::Big => (Endian::Big, EndianSource::FallbackBig),
+        EndianChoice::Little => (Endian::Little, EndianSource::FallbackBig),
+        EndianChoice::Auto => {
+            let file_len = store.len();
+            let first_th = if file_len >= SEGY_FILE_HEADER_BYTES + TRACE_HEADER_BYTES as u64 {
+                store
+                    .read_range_sync(SEGY_FILE_HEADER_BYTES, TRACE_HEADER_BYTES)
+                    .ok()
+                    .and_then(|b| <[u8; 240]>::try_from(b).ok())
+            } else {
+                None
+            };
+            let guess = detect_endianness(bin_raw, file_len, first_th.as_ref());
+            (guess.endian, guess.source)
+        }
+    }
+}
+
 impl SegyOutOfCoreSource {
     pub fn open(
         store: Arc<dyn ByteStore>,
         name: String,
         cache: Arc<CacheManager>,
     ) -> Result<Self, String> {
+        Self::open_with_settings(store, name, cache, SegyReadSettings::default())
+    }
+
+    pub fn open_with_settings(
+        store: Arc<dyn ByteStore>,
+        name: String,
+        cache: Arc<CacheManager>,
+        settings: SegyReadSettings,
+    ) -> Result<Self, String> {
+        settings.validate()?;
         let file_len = store.len();
         if file_len < SEGY_FILE_HEADER_BYTES {
             return Err("File is smaller than 3600-byte SEG-Y header.".to_string());
@@ -910,7 +1127,9 @@ impl SegyOutOfCoreSource {
         let bin_raw: [u8; 400] = hdr_bytes[3200..3600]
             .try_into()
             .map_err(|_| "Short binary header read".to_string())?;
-        let bin_header = BinaryHeader::from_bytes(bin_raw);
+
+        let (endian, endian_source) = resolve_endian_for_store(store.as_ref(), &bin_raw, settings.endian);
+        let bin_header = BinaryHeader::from_bytes_endian(bin_raw, endian);
 
         let nz = (bin_header.samples_per_trace.max(1)) as usize;
         let dt_us = if bin_header.sample_interval_us > 0 {
@@ -922,19 +1141,81 @@ impl SegyOutOfCoreSource {
         let fmt = bin_header.data_sample_format;
         let bps = bytes_per_sample_for_format(fmt)?;
         let trace_bytes = TRACE_HEADER_BYTES + nz * bps;
-        let n_traces = ((file_len - SEGY_FILE_HEADER_BYTES) as usize) / trace_bytes;
+        let data_start = trace_data_start_offset(&bin_header, file_len);
+        let n_traces = ((file_len.saturating_sub(data_start)) as usize) / trace_bytes;
         if n_traces == 0 {
             return Err("No traces found in SEG-Y file.".to_string());
         }
 
-        let h0 = read_trace_header_at(store.as_ref(), trace_bytes, 0)?;
+        let h0 = read_trace_header_at(
+            store.as_ref(),
+            data_start,
+            trace_bytes,
+            0,
+            &settings.mapping,
+            endian,
+        )?;
         let t0_ms = h0.delay_recording_ms as f32;
-        let cache_key = format!("segy:{}:{}:{}", store.uri(), file_len, store.mtime_secs());
+        let cache_key = format!(
+            "segy:{}:{}:{}{}",
+            store.uri(),
+            file_len,
+            store.mtime_secs(),
+            settings.cache_tag(endian)
+        );
 
-        let layout = probe_geometry(store.as_ref(), trace_bytes, n_traces, &cache_key, &cache)?;
-        let multidim_info = probe_multidim_sample(store.as_ref(), trace_bytes, n_traces);
-        let (min_amp, max_amp, rms_amp, sampled_values) =
-            sample_amplitude_stats(store.as_ref(), trace_bytes, n_traces, nz, fmt, bps)?;
+        let layout = probe_geometry(
+            store.as_ref(),
+            data_start,
+            trace_bytes,
+            n_traces,
+            &cache_key,
+            &cache,
+            &settings.mapping,
+            endian,
+        )?;
+
+        // When standard 189/193 did not produce a 3D grid, run a quick auto-detect scan
+        // so the UI can offer a one-click banner if another byte pair forms a clean 3D grid.
+        let detected_candidate = if settings.mapping.is_standard()
+            && matches!(
+                layout,
+                GridLayout::Line2D { .. } | GridLayout::IrregularFallback2D { .. }
+            )
+            && n_traces >= 16
+        {
+            sample_headers_for_detection(store.as_ref(), data_start, trace_bytes, n_traces)
+                .ok()
+                .and_then(|samples| {
+                    let cands = detect_geometry_bytes(&samples, n_traces, endian);
+                    cands.into_iter().next().filter(|c| {
+                        c.confidence >= 0.65
+                            && (c.inline != SegyHeaderMapping::STANDARD.inline
+                                || c.crossline != SegyHeaderMapping::STANDARD.crossline)
+                    })
+                })
+        } else {
+            None
+        };
+
+        let multidim_info = probe_multidim_sample(
+            store.as_ref(),
+            data_start,
+            trace_bytes,
+            n_traces,
+            &settings.mapping,
+            endian,
+        );
+        let (min_amp, max_amp, rms_amp, sampled_values) = sample_amplitude_stats(
+            store.as_ref(),
+            data_start,
+            trace_bytes,
+            n_traces,
+            nz,
+            fmt,
+            bps,
+            endian,
+        )?;
 
         Ok(Self {
             id: next_volume_id(),
@@ -944,6 +1225,11 @@ impl SegyOutOfCoreSource {
             cache_key,
             ebcdic_text,
             bin_header,
+            settings,
+            endian,
+            endian_source,
+            data_start,
+            detected_candidate,
             n_traces,
             nz,
             dt_ms,
@@ -976,8 +1262,17 @@ impl SegyOutOfCoreSource {
         let arr: [u8; 240] = raw[0..TRACE_HEADER_BYTES]
             .try_into()
             .map_err(|_| "Short trace header slice".to_string())?;
-        headers_out.push(TraceHeader::from_bytes(arr));
-        decode_samples_into(&raw[TRACE_HEADER_BYTES..self.trace_bytes], self.fmt, samples_out);
+        headers_out.push(TraceHeader::from_bytes_with(
+            arr,
+            &self.settings.mapping,
+            self.endian,
+        ));
+        decode_samples_into_endian(
+            &raw[TRACE_HEADER_BYTES..self.trace_bytes],
+            self.fmt,
+            self.endian,
+            samples_out,
+        );
         Ok(())
     }
 
@@ -1003,7 +1298,7 @@ impl SegyOutOfCoreSource {
             let cnt = (self.n_traces - ti).min(batch_traces);
             let mut ranges = Vec::with_capacity(cnt);
             for k in 0..cnt {
-                let off = SEGY_FILE_HEADER_BYTES + ((ti + k) as u64) * (self.trace_bytes as u64);
+                let off = self.data_start + ((ti + k) as u64) * (self.trace_bytes as u64);
                 ranges.push((off, TRACE_HEADER_BYTES));
             }
             let bufs = self.store.read_ranges_sync(&ranges)?;
@@ -1012,7 +1307,7 @@ impl SegyOutOfCoreSource {
                     .try_into()
                     .map_err(|_| "Short trace header scan read".to_string())?;
                 for (fi, f) in missing.iter().enumerate() {
-                    cols[fi].push(f.read_from_raw(&arr));
+                    cols[fi].push(f.read_from_raw_with(&arr, &self.settings.mapping, self.endian));
                 }
             }
             ti += cnt;
@@ -1308,7 +1603,7 @@ impl SegyOutOfCoreSource {
                 .enumerate()
                 .all(|(i, t)| *t == Some(first_ti + i));
             if is_contiguous && cols > 0 {
-                let start_off = SEGY_FILE_HEADER_BYTES + (first_ti as u64) * (self.trace_bytes as u64);
+                let start_off = self.data_start + (first_ti as u64) * (self.trace_bytes as u64);
                 let total_bytes = cols * self.trace_bytes;
                 let buf = self.store.read_range_sync(start_off, total_bytes)?;
                 let mut hdrs = Vec::with_capacity(cols);
@@ -1342,7 +1637,7 @@ impl SegyOutOfCoreSource {
             let end = (pos + batch_sz).min(valid.len());
             let mut ranges = Vec::with_capacity(end - pos);
             for &(_, ti) in &valid[pos..end] {
-                let off = SEGY_FILE_HEADER_BYTES + (ti as u64) * (self.trace_bytes as u64);
+                let off = self.data_start + (ti as u64) * (self.trace_bytes as u64);
                 ranges.push((off, self.trace_bytes));
             }
             let bufs = self.store.read_ranges_sync(&ranges)?;
@@ -1386,7 +1681,7 @@ impl SegyOutOfCoreSource {
                         return Err("Slice cancelled".to_string());
                     }
                     let c1 = (c0 + batch_traces).min(cols);
-                    let start_off = SEGY_FILE_HEADER_BYTES
+                    let start_off = self.data_start
                         + ((first_ti + c0) as u64) * (self.trace_bytes as u64);
                     let total_bytes = (c1 - c0) * self.trace_bytes;
                     let buf = self.store.read_range(start_off, total_bytes).await?;
@@ -1425,7 +1720,7 @@ impl SegyOutOfCoreSource {
             let end = (pos + batch_sz).min(valid.len());
             let mut ranges = Vec::with_capacity(end - pos);
             for &(_, ti) in &valid[pos..end] {
-                let off = SEGY_FILE_HEADER_BYTES + (ti as u64) * (self.trace_bytes as u64);
+                let off = self.data_start + (ti as u64) * (self.trace_bytes as u64);
                 ranges.push((off, self.trace_bytes));
             }
             let bufs = self.store.read_ranges(&ranges).await?;
@@ -1628,7 +1923,7 @@ impl SegyOutOfCoreSource {
                 let mut header_queries = Vec::new();
                 for ix in (0..cols).step_by(h_step) {
                     if let Some(ti) = layout.trace_idx(ix, 0) {
-                        let off = SEGY_FILE_HEADER_BYTES + (ti as u64) * (self.trace_bytes as u64);
+                        let off = self.data_start + (ti as u64) * (self.trace_bytes as u64);
                         header_queries.push((ix, (off, TRACE_HEADER_BYTES)));
                     }
                 }
@@ -1641,7 +1936,11 @@ impl SegyOutOfCoreSource {
                     let h_bufs = self.store.read_ranges(&h_ranges).await?;
                     for ((ix0, _), buf) in header_queries.into_iter().zip(h_bufs) {
                         if let Ok(arr) = <[u8; 240]>::try_from(buf) {
-                            let hdr = TraceHeader::from_bytes(arr);
+                            let hdr = TraceHeader::from_bytes_with(
+                                arr,
+                                &self.settings.mapping,
+                                self.endian,
+                            );
                             let ix1 = if h_step > 1 { (ix0 + h_step).min(cols) } else { ix0 + 1 };
                             for hslot in headers.iter_mut().take(ix1).skip(ix0) {
                                 *hslot = hdr.clone();
@@ -1659,7 +1958,7 @@ impl SegyOutOfCoreSource {
                             tmp_tis.clear();
                             layout.push_traces_at(ix, iy, &mut tmp_tis);
                             for &ti in &tmp_tis {
-                                let off = SEGY_FILE_HEADER_BYTES
+                                let off = self.data_start
                                     + (ti as u64) * (self.trace_bytes as u64)
                                     + TRACE_HEADER_BYTES as u64
                                     + (iz as u64) * (self.bps as u64);
@@ -1682,7 +1981,7 @@ impl SegyOutOfCoreSource {
                             .collect();
                         let bufs = self.store.read_ranges(&ranges).await?;
                         for (&(dst, _), buf) in sample_cells[pos..end].iter().zip(bufs.iter()) {
-                            let val = decode_sample_at(buf, self.fmt);
+                            let val = decode_sample_at_endian(buf, self.fmt, self.endian);
                             if grouped {
                                 data[dst] += val;
                                 counts[dst] += 1;
@@ -1708,7 +2007,7 @@ impl SegyOutOfCoreSource {
                             tmp_tis.clear();
                             layout.push_traces_at(ix0, iy0, &mut tmp_tis);
                             for &ti in &tmp_tis {
-                                let off = SEGY_FILE_HEADER_BYTES
+                                let off = self.data_start
                                     + (ti as u64) * (self.trace_bytes as u64)
                                     + TRACE_HEADER_BYTES as u64
                                     + (iz as u64) * (self.bps as u64);
@@ -1732,7 +2031,7 @@ impl SegyOutOfCoreSource {
                             .collect();
                         let bufs = self.store.read_ranges(&ranges).await?;
                         for (&(ix0, iy0, _), buf) in sample_cells[pos..end].iter().zip(bufs.iter()) {
-                            let val = decode_sample_at(buf, self.fmt);
+                            let val = decode_sample_at_endian(buf, self.fmt, self.endian);
                             if grouped {
                                 let cell = ix0 * rows + iy0;
                                 cell_sums[cell] += val;
@@ -2146,7 +2445,7 @@ impl SegyOutOfCoreSource {
                 for ix in 0..cols {
                     col_labels.push(il_vals.get(ix).copied().unwrap_or(ix as i32 + 1));
                     if let Some(ti) = layout.trace_idx(ix, 0) {
-                        let off = SEGY_FILE_HEADER_BYTES + (ti as u64) * (self.trace_bytes as u64);
+                        let off = self.data_start + (ti as u64) * (self.trace_bytes as u64);
                         header_queries.push((ix, (off, TRACE_HEADER_BYTES)));
                     }
                 }
@@ -2156,7 +2455,11 @@ impl SegyOutOfCoreSource {
                     let h_bufs = self.store.read_ranges_sync(&h_ranges)?;
                     for ((ix, _), buf) in header_queries.into_iter().zip(h_bufs) {
                         if let Ok(arr) = <[u8; 240]>::try_from(buf) {
-                            headers[ix] = TraceHeader::from_bytes(arr);
+                            headers[ix] = TraceHeader::from_bytes_with(
+                                arr,
+                                &self.settings.mapping,
+                                self.endian,
+                            );
                         }
                     }
                 }
@@ -2169,7 +2472,7 @@ impl SegyOutOfCoreSource {
                         tmp_tis.clear();
                         layout.push_traces_at(ix, iy, &mut tmp_tis);
                         for &ti in &tmp_tis {
-                            let off = SEGY_FILE_HEADER_BYTES
+                            let off = self.data_start
                                 + (ti as u64) * (self.trace_bytes as u64)
                                 + TRACE_HEADER_BYTES as u64
                                 + (iz as u64) * (self.bps as u64);
@@ -2192,7 +2495,7 @@ impl SegyOutOfCoreSource {
                         .collect();
                     let bufs = self.store.read_ranges_sync(&ranges)?;
                     for (&(dst, _), buf) in sample_cells[pos..end].iter().zip(bufs.iter()) {
-                        let val = decode_sample_at(buf, self.fmt);
+                        let val = decode_sample_at_endian(buf, self.fmt, self.endian);
                         if grouped {
                             data[dst] += val;
                             counts[dst] += 1;
@@ -2482,7 +2785,7 @@ impl VolumeSource for SegyOutOfCoreSource {
         if trace_idx >= self.n_traces {
             return Err(format!("Trace index {trace_idx} out of range ({})", self.n_traces));
         }
-        let off = SEGY_FILE_HEADER_BYTES + (trace_idx as u64) * (self.trace_bytes as u64);
+        let off = self.data_start + (trace_idx as u64) * (self.trace_bytes as u64);
         let raw = self.store.read_range_sync(off, self.trace_bytes)?;
         let mut hdrs = Vec::with_capacity(1);
         let mut samps = Vec::with_capacity(self.nz);
@@ -2497,7 +2800,7 @@ impl VolumeSource for SegyOutOfCoreSource {
         let end = (start + count).min(self.n_traces);
         let mut ranges = Vec::with_capacity(end - start);
         for ti in start..end {
-            let off = SEGY_FILE_HEADER_BYTES + (ti as u64) * (self.trace_bytes as u64);
+            let off = self.data_start + (ti as u64) * (self.trace_bytes as u64);
             ranges.push((off, TRACE_HEADER_BYTES));
         }
         let bufs = self.store.read_ranges_sync(&ranges)?;
@@ -2506,7 +2809,11 @@ impl VolumeSource for SegyOutOfCoreSource {
             let arr: [u8; 240] = buf
                 .try_into()
                 .map_err(|_| "Short trace header page read".to_string())?;
-            out.push(TraceHeader::from_bytes(arr));
+            out.push(TraceHeader::from_bytes_with(
+                arr,
+                &self.settings.mapping,
+                self.endian,
+            ));
         }
         Ok(out)
     }
@@ -2522,10 +2829,13 @@ impl VolumeSource for SegyOutOfCoreSource {
     ) -> Result<VolumeMetadata, String> {
         let new_layout = scan_headers_build_index(
             self.store.as_ref(),
+            self.data_start,
             self.trace_bytes,
             self.n_traces,
             &self.cache_key,
             &self.cache,
+            &self.settings.mapping,
+            self.endian,
             progress_permille,
             cancel,
         )?;
@@ -2562,20 +2872,31 @@ impl VolumeSource for SegyOutOfCoreSource {
             ("Total Traces".to_string(), self.n_traces.to_string()),
             ("Matched Traces".to_string(), info.matched_traces.to_string()),
             ("Est. Max Fold".to_string(), info.estimated_max_fold.to_string()),
-            ("Sample Format Code".to_string(), format!("{}", self.fmt)),
+            ("Sample Format Code".to_string(), format!("{} ({})", self.fmt, sample_format_name(self.fmt))),
+            ("Byte Order".to_string(), format!("{} ({})", self.endian.label(), self.endian_source.label())),
+            (
+                "Geometry Bytes".to_string(),
+                format!(
+                    "IL {} ({}), XL {} ({})",
+                    self.settings.mapping.inline.byte_1based,
+                    self.settings.mapping.inline.kind.label(),
+                    self.settings.mapping.crossline.byte_1based,
+                    self.settings.mapping.crossline.kind.label()
+                ),
+            ),
             ("Sample Interval".to_string(), format!("{:.3} ms", self.dt_ms)),
             ("Start Time (t0)".to_string(), format!("{:.3} ms", self.t0_ms)),
             ("Amplitude (Min / Max / RMS)".to_string(), format!("{:.4} / {:.4} / {:.4}", self.min_amp, self.max_amp, self.rms_amp)),
         ];
         for h in &info.varying_headers {
             props.push((
-                format!("Header: {}", h.field.label()),
+                format!("Header: {}", h.field.label_with(&self.settings.mapping)),
                 format!("[{} .. {}] ({} unique{})", h.min_val, h.max_val, h.unique_values.len(), if h.total_unique_capped { "+" } else { "" }),
             ));
         }
         DatasetInspection {
             kind: DatasetKind::Segy,
-            format_summary: format!("SEG-Y · {} ({} traces, max fold {})", self.store.backend_label(), self.n_traces, info.estimated_max_fold),
+            format_summary: format!("SEG-Y · {} · {} ({} traces, max fold {})", self.endian.short_label(), self.store.backend_label(), self.n_traces, info.estimated_max_fold),
             structure_tree: tree,
             properties: props,
             raw_metadata_json: None,
@@ -2592,6 +2913,72 @@ impl VolumeSource for SegyOutOfCoreSource {
 
     fn apply_segy_filter(&self, filter: SegyDimensionFilter) -> Result<VolumeMetadata, String> {
         self.apply_segy_filter_impl(filter)
+    }
+
+    fn segy_read_settings(&self) -> Option<(SegyReadSettings, Endian, EndianSource)> {
+        Some((self.settings, self.endian, self.endian_source))
+    }
+
+    fn segy_detected_candidate(&self) -> Option<GeometryCandidate> {
+        self.detected_candidate.clone()
+    }
+
+    fn segy_preview_settings(&self, settings: SegyReadSettings) -> Result<SettingsPreview, String> {
+        settings.validate()?;
+        let file_len = self.store.len();
+        let (resolved_endian, endian_source) =
+            resolve_endian_for_store(self.store.as_ref(), &self.bin_header.raw, settings.endian);
+        let bin = BinaryHeader::from_bytes_endian(self.bin_header.raw, resolved_endian);
+        let nz = (bin.samples_per_trace.max(1)) as usize;
+        let bps = bytes_per_sample_for_format(bin.data_sample_format)?;
+        let trace_bytes = TRACE_HEADER_BYTES + nz * bps;
+        let data_start = trace_data_start_offset(&bin, file_len);
+        let n_traces = ((file_len.saturating_sub(data_start)) as usize) / trace_bytes;
+        if n_traces == 0 {
+            return Err("No traces found with the selected byte order.".to_string());
+        }
+        let samples = sample_headers_for_detection(self.store.as_ref(), data_start, trace_bytes, n_traces)?;
+        let (rows, grid) =
+            summarize_preview_headers(&samples, n_traces, &settings.mapping, resolved_endian);
+        Ok(SettingsPreview {
+            resolved_endian,
+            endian_source,
+            n_traces,
+            sample_format: bin.data_sample_format,
+            extended_headers: bin.extended_textual_headers,
+            rows,
+            grid,
+        })
+    }
+
+    fn segy_auto_detect(&self, endian_choice: EndianChoice) -> Result<Vec<GeometryCandidate>, String> {
+        let file_len = self.store.len();
+        let (resolved_endian, _) =
+            resolve_endian_for_store(self.store.as_ref(), &self.bin_header.raw, endian_choice);
+        let bin = BinaryHeader::from_bytes_endian(self.bin_header.raw, resolved_endian);
+        let nz = (bin.samples_per_trace.max(1)) as usize;
+        let bps = bytes_per_sample_for_format(bin.data_sample_format)?;
+        let trace_bytes = TRACE_HEADER_BYTES + nz * bps;
+        let data_start = trace_data_start_offset(&bin, file_len);
+        let n_traces = ((file_len.saturating_sub(data_start)) as usize) / trace_bytes;
+        if n_traces < 4 {
+            return Ok(Vec::new());
+        }
+        let samples = sample_headers_for_detection(self.store.as_ref(), data_start, trace_bytes, n_traces)?;
+        Ok(detect_geometry_bytes(&samples, n_traces, resolved_endian))
+    }
+
+    fn segy_reopen_with_settings(
+        &self,
+        settings: SegyReadSettings,
+    ) -> Result<Arc<dyn VolumeSource>, String> {
+        let reopened = Self::open_with_settings(
+            self.store.clone(),
+            self.name.clone(),
+            self.cache.clone(),
+            settings,
+        )?;
+        Ok(Arc::new(reopened))
     }
 }
 
@@ -3368,5 +3755,212 @@ mod tests {
         assert!((ts_stack.data[ny + 2] - 1216.0).abs() < 1e-4);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write_custom_segy_file(
+        path: &std::path::Path,
+        nx: usize,
+        ny: usize,
+        nz: usize,
+        endian: Endian,
+        fmt: i16,
+        il_byte_1based: u16,
+        xl_byte_1based: u16,
+        ext_textual_headers: i16,
+    ) {
+        use crate::segy::ieee_to_ibm;
+        use std::io::Write;
+
+        let mut f = std::fs::File::create(path).unwrap();
+        f.write_all(&[0x40u8; 3200]).unwrap();
+
+        let mut bin = [0u8; 400];
+        let write_i16 = |buf: &mut [u8], off: usize, v: i16| {
+            let b = match endian {
+                Endian::Big => v.to_be_bytes(),
+                Endian::Little => v.to_le_bytes(),
+            };
+            buf[off..off + 2].copy_from_slice(&b);
+        };
+        write_i16(&mut bin, 16, 2000);
+        write_i16(&mut bin, 20, nz as i16);
+        write_i16(&mut bin, 24, fmt);
+        write_i16(&mut bin, 54, 1);
+        write_i16(&mut bin, 304, ext_textual_headers);
+        f.write_all(&bin).unwrap();
+
+        for _ in 0..ext_textual_headers.max(0) {
+            f.write_all(&[0x40u8; 3200]).unwrap();
+        }
+
+        let write_i32 = |buf: &mut [u8], off: usize, v: i32| {
+            let b = match endian {
+                Endian::Big => v.to_be_bytes(),
+                Endian::Little => v.to_le_bytes(),
+            };
+            buf[off..off + 4].copy_from_slice(&b);
+        };
+
+        let mut seq = 1i32;
+        for ix in 0..nx {
+            for iy in 0..ny {
+                let mut th = [0u8; 240];
+                write_i32(&mut th, 0, seq);
+                write_i16(&mut th, 114, nz as i16);
+                write_i16(&mut th, 116, 2000);
+                write_i32(&mut th, (il_byte_1based - 1) as usize, 100 + ix as i32);
+                write_i32(&mut th, (xl_byte_1based - 1) as usize, 200 + iy as i32);
+                f.write_all(&th).unwrap();
+
+                for iz in 0..nz {
+                    let val = (ix * 100 + iy * 10 + iz) as f32;
+                    match (fmt, endian) {
+                        (5, Endian::Big) => f.write_all(&val.to_be_bytes()).unwrap(),
+                        (5, Endian::Little) => f.write_all(&val.to_le_bytes()).unwrap(),
+                        (1, Endian::Big) => f.write_all(&ieee_to_ibm(val).to_be_bytes()).unwrap(),
+                        (1, Endian::Little) => f.write_all(&ieee_to_ibm(val).to_le_bytes()).unwrap(),
+                        _ => panic!("unsupported test fmt"),
+                    }
+                }
+                seq += 1;
+            }
+        }
+    }
+
+    #[test]
+    fn decode_all_sample_formats_big_and_little_endian() {
+        // Known IBM float vector: 0x42640000 == 100.0
+        let ibm_be = 0x4264_0000u32.to_be_bytes();
+        let ibm_le = 0x4264_0000u32.to_le_bytes();
+        assert!((decode_sample_at_endian(&ibm_be, 1, Endian::Big) - 100.0).abs() < 1e-4);
+        assert!((decode_sample_at_endian(&ibm_le, 1, Endian::Little) - 100.0).abs() < 1e-4);
+
+        // i32 (2), i16 (3), f32 (5), f64 (6), i8 (8), i64 (9), u32 (10), u16 (11), u64 (12), u8 (16)
+        assert_eq!(decode_sample_at_endian(&(-42i32).to_le_bytes(), 2, Endian::Little), -42.0);
+        assert_eq!(decode_sample_at_endian(&(-123i16).to_le_bytes(), 3, Endian::Little), -123.0);
+        assert!((decode_sample_at_endian(&3.25f32.to_le_bytes(), 5, Endian::Little) - 3.25).abs() < 1e-6);
+        assert!((decode_sample_at_endian(&(-7.5f64).to_be_bytes(), 6, Endian::Big) + 7.5).abs() < 1e-6);
+        assert!((decode_sample_at_endian(&(-7.5f64).to_le_bytes(), 6, Endian::Little) + 7.5).abs() < 1e-6);
+        assert_eq!(decode_sample_at_endian(&[(-5i8) as u8], 8, Endian::Little), -5.0);
+        assert_eq!(decode_sample_at_endian(&500i64.to_le_bytes(), 9, Endian::Little), 500.0);
+        assert_eq!(decode_sample_at_endian(&70000u32.to_le_bytes(), 10, Endian::Little), 70000.0);
+        assert_eq!(decode_sample_at_endian(&40000u16.to_le_bytes(), 11, Endian::Little), 40000.0);
+        assert_eq!(decode_sample_at_endian(&900u64.to_be_bytes(), 12, Endian::Big), 900.0);
+        assert_eq!(decode_sample_at_endian(&[200u8], 16, Endian::Big), 200.0);
+    }
+
+    #[test]
+    fn little_endian_ieee_and_ibm_open_auto_and_match_big_endian() {
+        let tmp = std::env::temp_dir().join(format!(
+            "ssv_le_test_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::create_dir_all(&tmp);
+        let cache = CacheManager::new_with_dirs(16 * 1024 * 1024, tmp.join("cache"), 32 * 1024 * 1024);
+
+        for fmt in [5i16, 1i16] {
+            let p_be = tmp.join(format!("be_fmt{fmt}.sgy"));
+            let p_le = tmp.join(format!("le_fmt{fmt}.sgy"));
+            write_custom_segy_file(&p_be, 6, 8, 12, Endian::Big, fmt, 189, 193, 0);
+            write_custom_segy_file(&p_le, 6, 8, 12, Endian::Little, fmt, 189, 193, 0);
+
+            let s_be = SegyOutOfCoreSource::open(
+                open_local_store(&p_be, LocalIoMode::Auto).unwrap(),
+                "be.sgy".into(),
+                cache.clone(),
+            )
+            .unwrap();
+            let s_le = SegyOutOfCoreSource::open(
+                open_local_store(&p_le, LocalIoMode::Auto).unwrap(),
+                "le.sgy".into(),
+                cache.clone(),
+            )
+            .unwrap();
+
+            assert_eq!(s_be.segy_read_settings().unwrap().1, Endian::Big);
+            assert_eq!(s_le.segy_read_settings().unwrap().1, Endian::Little);
+            assert_eq!(s_be.metadata().nx, 6);
+            assert_eq!(s_le.metadata().nx, 6);
+            assert_eq!(s_le.metadata().ny, 8);
+
+            let sl_be = s_be.read_slice_sync(SliceAxis::Inline, 3, 0.0, 0.0, 0.0).unwrap();
+            let sl_le = s_le.read_slice_sync(SliceAxis::Inline, 3, 0.0, 0.0, 0.0).unwrap();
+            assert_eq!(sl_be.data.len(), sl_le.data.len());
+            for (a, b) in sl_be.data.iter().zip(sl_le.data.iter()) {
+                assert!((a - b).abs() < 1e-2, "fmt {fmt} mismatch: {a} vs {b}");
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn nonstandard_bytes_9_21_auto_detect_and_reopen() {
+        let tmp = std::env::temp_dir().join(format!(
+            "ssv_bytes921_test_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::create_dir_all(&tmp);
+        let cache = CacheManager::new_with_dirs(16 * 1024 * 1024, tmp.join("cache"), 32 * 1024 * 1024);
+
+        let p = tmp.join("nonstd_9_21.sgy");
+        write_custom_segy_file(&p, 8, 10, 12, Endian::Big, 5, 9, 21, 0);
+
+        let src = SegyOutOfCoreSource::open(
+            open_local_store(&p, LocalIoMode::Auto).unwrap(),
+            "nonstd.sgy".into(),
+            cache.clone(),
+        )
+        .unwrap();
+        // Standard 189/193 are zero -> detected as 2D line, and auto-detect finds 9/21
+        assert!(!src.metadata().is_3d);
+        let cand = src.segy_detected_candidate().expect("expected auto-detected candidate");
+        assert_eq!(cand.inline.byte_1based, 9);
+        assert_eq!(cand.crossline.byte_1based, 21);
+
+        let mut next = SegyReadSettings::default();
+        next.mapping = cand.apply_to(next.mapping);
+        let reopened = src.segy_reopen_with_settings(next).unwrap();
+        let meta = reopened.metadata();
+        assert!(meta.is_3d);
+        assert_eq!((meta.nx, meta.ny, meta.nz), (8, 10, 12));
+        assert_eq!(meta.geometry_status, GeometryStatus::RegularProbed);
+
+        let sl = reopened.read_slice_sync(SliceAxis::Inline, 2, 0.0, 0.0, 0.0).unwrap();
+        // ix=2, iy=5, iz=7 => 200 + 50 + 7 = 257.0
+        assert!((sl.data[5 * 12 + 7] - 257.0).abs() < 1e-4);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn extended_textual_headers_offset_handled() {
+        let tmp = std::env::temp_dir().join(format!(
+            "ssv_exthdr_test_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::create_dir_all(&tmp);
+        let cache = CacheManager::new_with_dirs(16 * 1024 * 1024, tmp.join("cache"), 32 * 1024 * 1024);
+
+        let p = tmp.join("ext2.sgy");
+        write_custom_segy_file(&p, 5, 6, 10, Endian::Big, 5, 189, 193, 2);
+
+        let src = SegyOutOfCoreSource::open(
+            open_local_store(&p, LocalIoMode::Auto).unwrap(),
+            "ext2.sgy".into(),
+            cache.clone(),
+        )
+        .unwrap();
+        let meta = src.metadata();
+        assert_eq!((meta.nx, meta.ny, meta.nz, meta.n_traces), (5, 6, 10, 30));
+        let sl = src.read_slice_sync(SliceAxis::Inline, 4, 0.0, 0.0, 0.0).unwrap();
+        // ix=4, iy=3, iz=2 => 400 + 30 + 2 = 432.0
+        assert!((sl.data[3 * 10 + 2] - 432.0).abs() < 1e-4);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

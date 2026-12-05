@@ -8,6 +8,7 @@ pub mod derived;
 pub mod dsp;
 pub mod profiles;
 pub mod segy;
+pub mod segy_detect;
 pub mod segy_ooc;
 pub mod seismic2d;
 pub mod series4d;

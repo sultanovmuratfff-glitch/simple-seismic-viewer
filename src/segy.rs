@@ -3,6 +3,8 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
 use crate::cache::CacheManager;
 use crate::segy_ooc::{MemoryVolumeSource, SegyOutOfCoreSource};
 use crate::storage::{open_local_store, GeometryStatus, LocalIoMode, VolumeSource};
@@ -93,14 +95,236 @@ pub fn ieee_to_ibm(val: f32) -> u32 {
     sign | (((exp as u32) & 0x7F) << 24) | (frac & 0x00FF_FFFF)
 }
 
-#[inline]
-fn read_i16_be(b: &[u8], off: usize) -> i16 {
-    i16::from_be_bytes([b[off], b[off + 1]])
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum Endian {
+    #[default]
+    Big,
+    Little,
+}
+
+impl Endian {
+    pub fn label(self) -> &'static str {
+        match self {
+            Endian::Big => "Big-endian",
+            Endian::Little => "Little-endian",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Endian::Big => "BE",
+            Endian::Little => "LE",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum EndianChoice {
+    #[default]
+    Auto,
+    Big,
+    Little,
+}
+
+impl EndianChoice {
+    pub fn label(self) -> &'static str {
+        match self {
+            EndianChoice::Auto => "Auto",
+            EndianChoice::Big => "Big-endian",
+            EndianChoice::Little => "Little-endian",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HeaderInt {
+    I32,
+    I16,
+}
+
+impl HeaderInt {
+    pub const fn byte_width(self) -> usize {
+        match self {
+            HeaderInt::I32 => 4,
+            HeaderInt::I16 => 2,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            HeaderInt::I32 => "int32",
+            HeaderInt::I16 => "int16",
+        }
+    }
+
+    pub const fn short_tag(self) -> &'static str {
+        match self {
+            HeaderInt::I32 => "i32",
+            HeaderInt::I16 => "i16",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ByteLoc {
+    pub byte_1based: u16,
+    pub kind: HeaderInt,
+}
+
+impl ByteLoc {
+    pub const fn i32_at(byte_1based: u16) -> Self {
+        Self {
+            byte_1based,
+            kind: HeaderInt::I32,
+        }
+    }
+
+    pub const fn i16_at(byte_1based: u16) -> Self {
+        Self {
+            byte_1based,
+            kind: HeaderInt::I16,
+        }
+    }
+
+    pub fn max_byte_1based(self) -> u16 {
+        (241usize - self.kind.byte_width()) as u16
+    }
+
+    pub fn validate(&self, field_name: &str) -> Result<(), String> {
+        let max_b = self.max_byte_1based();
+        if self.byte_1based < 1 || self.byte_1based > max_b {
+            return Err(format!(
+                "{field_name} byte {} ({}) is out of range (must be 1..={max_b})",
+                self.byte_1based,
+                self.kind.label()
+            ));
+        }
+        Ok(())
+    }
+
+    #[inline]
+    pub fn read_i32(&self, raw: &[u8; 240], endian: Endian) -> i32 {
+        let off0 = self.byte_1based.saturating_sub(1) as usize;
+        match self.kind {
+            HeaderInt::I32 => read_i32_endian(raw, off0.min(236), endian),
+            HeaderInt::I16 => read_i16_endian(raw, off0.min(238), endian) as i32,
+        }
+    }
+
+    #[inline]
+    pub fn read_i16(&self, raw: &[u8; 240], endian: Endian) -> i16 {
+        let off0 = self.byte_1based.saturating_sub(1) as usize;
+        match self.kind {
+            HeaderInt::I16 => read_i16_endian(raw, off0.min(238), endian),
+            HeaderInt::I32 => read_i32_endian(raw, off0.min(236), endian)
+                .clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SegyHeaderMapping {
+    pub inline: ByteLoc,
+    pub crossline: ByteLoc,
+    pub cdp_x: ByteLoc,
+    pub cdp_y: ByteLoc,
+    pub coord_scalar: ByteLoc,
+}
+
+impl SegyHeaderMapping {
+    /// SEG-Y Rev 1 / Rev 2 standard trace header byte locations (1-based).
+    pub const STANDARD: Self = Self {
+        inline: ByteLoc::i32_at(189),
+        crossline: ByteLoc::i32_at(193),
+        cdp_x: ByteLoc::i32_at(181),
+        cdp_y: ByteLoc::i32_at(185),
+        coord_scalar: ByteLoc::i16_at(71),
+    };
+
+    pub fn is_standard(&self) -> bool {
+        *self == Self::STANDARD
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        self.inline.validate("Inline")?;
+        self.crossline.validate("Crossline")?;
+        self.cdp_x.validate("CDP X")?;
+        self.cdp_y.validate("CDP Y")?;
+        self.coord_scalar.validate("Coordinate scalar")?;
+        Ok(())
+    }
+}
+
+impl Default for SegyHeaderMapping {
+    fn default() -> Self {
+        Self::STANDARD
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct SegyReadSettings {
+    pub mapping: SegyHeaderMapping,
+    pub endian: EndianChoice,
+}
+
+impl SegyReadSettings {
+    pub fn is_default(&self) -> bool {
+        self.mapping.is_standard() && self.endian == EndianChoice::Auto
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        self.mapping.validate()
+    }
+
+    /// Cache key suffix for `.idx` geometry files.
+    /// Empty for standard mapping + Big-endian so existing `.idx` caches remain valid.
+    pub fn cache_tag(&self, resolved_endian: Endian) -> String {
+        if self.mapping.is_standard() && resolved_endian == Endian::Big {
+            return String::new();
+        }
+        let m = &self.mapping;
+        format!(
+            ":e={}:il={}{}:xl={}{}:cx={}{}:cy={}{}:cs={}{}",
+            resolved_endian.short_label().to_ascii_lowercase(),
+            m.inline.byte_1based,
+            m.inline.kind.short_tag(),
+            m.crossline.byte_1based,
+            m.crossline.kind.short_tag(),
+            m.cdp_x.byte_1based,
+            m.cdp_x.kind.short_tag(),
+            m.cdp_y.byte_1based,
+            m.cdp_y.kind.short_tag(),
+            m.coord_scalar.byte_1based,
+            m.coord_scalar.kind.short_tag(),
+        )
+    }
 }
 
 #[inline]
-fn read_i32_be(b: &[u8], off: usize) -> i32 {
-    i32::from_be_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+pub fn read_i16_endian(b: &[u8], off: usize, endian: Endian) -> i16 {
+    let bytes = [b[off], b[off + 1]];
+    match endian {
+        Endian::Big => i16::from_be_bytes(bytes),
+        Endian::Little => i16::from_le_bytes(bytes),
+    }
+}
+
+#[inline]
+pub fn read_i32_endian(b: &[u8], off: usize, endian: Endian) -> i32 {
+    let bytes = [b[off], b[off + 1], b[off + 2], b[off + 3]];
+    match endian {
+        Endian::Big => i32::from_be_bytes(bytes),
+        Endian::Little => i32::from_le_bytes(bytes),
+    }
+}
+
+#[inline]
+pub fn read_u32_endian(b: &[u8], off: usize, endian: Endian) -> u32 {
+    let bytes = [b[off], b[off + 1], b[off + 2], b[off + 3]];
+    match endian {
+        Endian::Big => u32::from_be_bytes(bytes),
+        Endian::Little => u32::from_le_bytes(bytes),
+    }
 }
 
 #[inline]
@@ -131,6 +355,7 @@ pub struct BinaryHeader {
     pub measurement_system: i16,
     pub segy_revision: i16,
     pub fixed_length_flag: i16,
+    pub extended_textual_headers: i16,
 }
 
 impl Default for BinaryHeader {
@@ -152,29 +377,45 @@ impl Default for BinaryHeader {
             measurement_system: 1, // meters
             segy_revision: 0x0100,
             fixed_length_flag: 1,
+            extended_textual_headers: 0,
         }
     }
 }
 
 impl BinaryHeader {
     pub fn from_bytes(raw: [u8; 400]) -> Self {
+        Self::from_bytes_endian(raw, Endian::Big)
+    }
+
+    pub fn from_bytes_endian(raw: [u8; 400], endian: Endian) -> Self {
         Self {
-            job_id: read_i32_be(&raw, 0),
-            line_number: read_i32_be(&raw, 4),
-            reel_number: read_i32_be(&raw, 8),
-            traces_per_ensemble: read_i16_be(&raw, 12),
-            aux_traces_per_ensemble: read_i16_be(&raw, 14),
-            sample_interval_us: read_i16_be(&raw, 16),
-            orig_sample_interval_us: read_i16_be(&raw, 18),
-            samples_per_trace: read_i16_be(&raw, 20),
-            orig_samples_per_trace: read_i16_be(&raw, 22),
-            data_sample_format: read_i16_be(&raw, 24),
-            ensemble_fold: read_i16_be(&raw, 26),
-            sorting_code: read_i16_be(&raw, 28),
-            measurement_system: read_i16_be(&raw, 54),
-            segy_revision: read_i16_be(&raw, 300),
-            fixed_length_flag: read_i16_be(&raw, 302),
+            job_id: read_i32_endian(&raw, 0, endian),
+            line_number: read_i32_endian(&raw, 4, endian),
+            reel_number: read_i32_endian(&raw, 8, endian),
+            traces_per_ensemble: read_i16_endian(&raw, 12, endian),
+            aux_traces_per_ensemble: read_i16_endian(&raw, 14, endian),
+            sample_interval_us: read_i16_endian(&raw, 16, endian),
+            orig_sample_interval_us: read_i16_endian(&raw, 18, endian),
+            samples_per_trace: read_i16_endian(&raw, 20, endian),
+            orig_samples_per_trace: read_i16_endian(&raw, 22, endian),
+            data_sample_format: read_i16_endian(&raw, 24, endian),
+            ensemble_fold: read_i16_endian(&raw, 26, endian),
+            sorting_code: read_i16_endian(&raw, 28, endian),
+            measurement_system: read_i16_endian(&raw, 54, endian),
+            segy_revision: read_i16_endian(&raw, 300, endian),
+            fixed_length_flag: read_i16_endian(&raw, 302, endian),
+            extended_textual_headers: read_i16_endian(&raw, 304, endian),
             raw,
+        }
+    }
+
+    /// Number of bytes occupied by extended textual file header records (3200 bytes each).
+    /// Returns 0 for rev0 files or non-positive values; callers should still verify against file length.
+    pub fn extended_header_bytes(&self) -> u64 {
+        if self.extended_textual_headers > 0 {
+            (self.extended_textual_headers as u64) * 3200
+        } else {
+            0
         }
     }
 
@@ -256,29 +497,37 @@ impl Default for TraceHeader {
 
 impl TraceHeader {
     pub fn from_bytes(raw: [u8; 240]) -> Self {
+        Self::from_bytes_with(raw, &SegyHeaderMapping::STANDARD, Endian::Big)
+    }
+
+    pub fn from_bytes_with(
+        raw: [u8; 240],
+        mapping: &SegyHeaderMapping,
+        endian: Endian,
+    ) -> Self {
         Self {
-            trace_seq_line: read_i32_be(&raw, 0),
-            trace_seq_file: read_i32_be(&raw, 4),
-            field_record: read_i32_be(&raw, 8),
-            trace_number: read_i32_be(&raw, 12),
-            cdp: read_i32_be(&raw, 20),
-            cdp_trace: read_i32_be(&raw, 24),
-            trace_id_code: read_i16_be(&raw, 28),
-            offset: read_i32_be(&raw, 36),
-            receiver_elev: read_i32_be(&raw, 40),
-            source_elev: read_i32_be(&raw, 44),
-            coord_scalar: read_i16_be(&raw, 70),
-            source_x: read_i32_be(&raw, 72),
-            source_y: read_i32_be(&raw, 76),
-            group_x: read_i32_be(&raw, 80),
-            group_y: read_i32_be(&raw, 84),
-            delay_recording_ms: read_i16_be(&raw, 108),
-            sample_count: read_i16_be(&raw, 114),
-            sample_interval_us: read_i16_be(&raw, 116),
-            cdp_x: read_i32_be(&raw, 180),
-            cdp_y: read_i32_be(&raw, 184),
-            inline_no: read_i32_be(&raw, 188),
-            crossline_no: read_i32_be(&raw, 192),
+            trace_seq_line: read_i32_endian(&raw, 0, endian),
+            trace_seq_file: read_i32_endian(&raw, 4, endian),
+            field_record: read_i32_endian(&raw, 8, endian),
+            trace_number: read_i32_endian(&raw, 12, endian),
+            cdp: read_i32_endian(&raw, 20, endian),
+            cdp_trace: read_i32_endian(&raw, 24, endian),
+            trace_id_code: read_i16_endian(&raw, 28, endian),
+            offset: read_i32_endian(&raw, 36, endian),
+            receiver_elev: read_i32_endian(&raw, 40, endian),
+            source_elev: read_i32_endian(&raw, 44, endian),
+            coord_scalar: mapping.coord_scalar.read_i16(&raw, endian),
+            source_x: read_i32_endian(&raw, 72, endian),
+            source_y: read_i32_endian(&raw, 76, endian),
+            group_x: read_i32_endian(&raw, 80, endian),
+            group_y: read_i32_endian(&raw, 84, endian),
+            delay_recording_ms: read_i16_endian(&raw, 108, endian),
+            sample_count: read_i16_endian(&raw, 114, endian),
+            sample_interval_us: read_i16_endian(&raw, 116, endian),
+            cdp_x: mapping.cdp_x.read_i32(&raw, endian),
+            cdp_y: mapping.cdp_y.read_i32(&raw, endian),
+            inline_no: mapping.inline.read_i32(&raw, endian),
+            crossline_no: mapping.crossline.read_i32(&raw, endian),
             raw,
         }
     }
@@ -446,13 +695,27 @@ impl SeismicVolume {
         io_mode: LocalIoMode,
         cache: &Arc<CacheManager>,
     ) -> Result<Self, String> {
+        Self::open_out_of_core_with_settings(path, io_mode, cache, SegyReadSettings::default())
+    }
+
+    pub fn open_out_of_core_with_settings(
+        path: &Path,
+        io_mode: LocalIoMode,
+        cache: &Arc<CacheManager>,
+        settings: SegyReadSettings,
+    ) -> Result<Self, String> {
         let store = open_local_store(path, io_mode)?;
         let name = path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("dataset.sgy")
             .to_string();
-        let src = Arc::new(SegyOutOfCoreSource::open(store, name, cache.clone())?);
+        let src = Arc::new(SegyOutOfCoreSource::open_with_settings(
+            store,
+            name,
+            cache.clone(),
+            settings,
+        )?);
         Ok(Self::from_source(src, Some(path.to_path_buf())))
     }
 
@@ -891,6 +1154,556 @@ impl SeismicVolume {
         let mut vol = Self::from_source(src, None);
         vol.accent_color = [0x1E, 0x88, 0xE5];
         vol
+    }
+
+    /// Build a dense, realistic 1D zero-phase Ricker-convolved sedimentary reflectivity log
+    /// sampled on a fine 0.5 ms grid (`0..max_t_ms`), so 3D structural warps look like real
+    /// broadband marine post-stack seismic data rather than sparse isolated stripes.
+    fn build_dense_reflectivity_table(max_t_ms: f32) -> Vec<f32> {
+        let step_ms = 0.5_f32;
+        let n = (max_t_ms / step_ms).ceil() as usize + 64;
+        let mut spikes = vec![0.0_f32; n];
+
+        // Deterministic pseudo-random thin-bed impedance contrasts every 1.5..4.5 ms
+        let mut seed = 0x9E37_79B9_u64;
+        let mut next_f32 = || -> f32 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (((seed >> 33) as u32) as f32) / (u32::MAX as f32)
+        };
+
+        let mut idx = 18usize;
+        while idx + 20 < n {
+            let gap = 3 + (next_f32() * 6.0) as usize;
+            idx += gap;
+            if idx >= n {
+                break;
+            }
+            let polarity = if next_f32() > 0.48 { 1.0 } else { -1.0 };
+            let mag = 0.08 + 0.28 * next_f32().powi(2);
+            spikes[idx] += polarity * mag;
+        }
+
+        // Major regional sequence boundaries (seafloor, clinoform tops, unconformity, reservoir, deep)
+        let markers: &[(f32, f32)] = &[
+            (68.0, 0.85),
+            (142.0, -0.55),
+            (218.0, 0.62),
+            (310.0, -0.78),
+            (385.0, 0.92),
+            (468.0, -0.68),
+            (555.0, 0.74),
+            (640.0, -0.95),
+            (735.0, 0.66),
+            (845.0, -0.72),
+            (960.0, 0.80),
+            (1090.0, -0.64),
+            (1215.0, 0.70),
+        ];
+        for &(t_ms, amp) in markers {
+            let k = (t_ms / step_ms).round() as usize;
+            if k < n {
+                spikes[k] += amp;
+            }
+        }
+
+        // Convolve with depth-varying Ricker wavelet (36 Hz shallow -> 22 Hz deep)
+        let mut out = vec![0.0_f32; n];
+        let pi2 = std::f32::consts::PI * std::f32::consts::PI;
+        for (i, out_val) in out.iter_mut().enumerate() {
+            let t_center = i as f32 * step_ms;
+            let freq_hz = (36.0 - 13.0 * (t_center / max_t_ms.max(1.0)).clamp(0.0, 1.0)).max(18.0);
+            let half_win = 48isize;
+            let mut acc = 0.0_f32;
+            let lo = (i as isize - half_win).max(0) as usize;
+            let hi = (i as isize + half_win).min(n as isize - 1) as usize;
+            for (j, &sp) in spikes[lo..=hi].iter().enumerate() {
+                if sp == 0.0 {
+                    continue;
+                }
+                let dt_s = ((i as isize - (lo + j) as isize) as f32 * step_ms) * 0.001;
+                let a = pi2 * freq_hz * freq_hz * dt_s * dt_s;
+                let w = (1.0 - 2.0 * a) * (-a).exp();
+                acc += sp * w;
+            }
+            *out_val = acc;
+        }
+        out
+    }
+
+    #[inline]
+    fn sample_ref_table(tbl: &[f32], t_ms: f32) -> f32 {
+        let f = (t_ms * 2.0).clamp(0.0, (tbl.len().saturating_sub(2)) as f32);
+        let i = f as usize;
+        let frac = f - i as f32;
+        tbl[i] * (1.0 - frac) + tbl[i + 1] * frac
+    }
+
+    /// Stream a high-resolution (~311 MB, 320x320x700 @ 2ms) geologically realistic 3D marine
+    /// post-stack SEG-Y volume directly to disk using all CPU cores.
+    pub fn export_showcase_3d_segy(path: &Path) -> Result<(), String> {
+        let nx = 320usize;
+        let ny = 320usize;
+        let nz = 700usize;
+        let dt_ms = 2.0_f32;
+        let max_t = nz as f32 * dt_ms;
+        let ref_tbl = Self::build_dense_reflectivity_table(max_t + 300.0);
+        let unconf_tbl = Self::build_dense_reflectivity_table(600.0);
+
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+        }
+        let file = File::create(path).map_err(|e| format!("create failed: {e}"))?;
+        let mut writer = BufWriter::with_capacity(8 * 1024 * 1024, file);
+
+        let ebcdic_text = [
+            "C 1 CLIENT: SIMPLE SEISMIC VIEWER         SURVEY: NORTH SEA BASIN 3D PSDM       ",
+            "C 2 GRID: 320 INLINES (1000-1319) X 320 XLINES (2000-2319)  BIN: 12.5 X 12.5 M  ",
+            "C 3 SAMPLES PER TRACE: 700                SAMPLE INTERVAL: 2.0 MS (0-1400 MS)   ",
+            "C 4 FORMAT: IEEE 32-BIT FLOAT (REV 1)     PROJECTION: ED50 / UTM ZONE 31N       ",
+            "C 5 FEATURES: SALT DIAPIR, LISTRIC GROWTH FAULT, SUBMARINE CHANNEL, BRIGHT SPOT ",
+        ]
+        .join("\n");
+        writer
+            .write_all(&ascii_to_ebcdic(&ebcdic_text))
+            .map_err(|e| format!("EBCDIC write error: {e}"))?;
+
+        let mut bin = BinaryHeader {
+            job_id: 2026,
+            line_number: 1000,
+            reel_number: 1,
+            sample_interval_us: 2000,
+            samples_per_trace: nz as i16,
+            data_sample_format: 5,
+            ensemble_fold: 60,
+            measurement_system: 1,
+            segy_revision: 0x0100,
+            fixed_length_flag: 1,
+            ..Default::default()
+        };
+        bin.sync_to_raw();
+        writer
+            .write_all(&bin.raw)
+            .map_err(|e| format!("Binary header write error: {e}"))?;
+
+        let trace_bytes = 240 + nz * 4;
+        let n_threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(1, 16);
+        let batch_il = n_threads * 2;
+        let ref_slice = ref_tbl.as_slice();
+        let unc_slice = unconf_tbl.as_slice();
+
+        let mut il_start = 0usize;
+        while il_start < nx {
+            let il_end = (il_start + batch_il).min(nx);
+            let count_il = il_end - il_start;
+            let mut batch_buf = vec![0u8; count_il * ny * trace_bytes];
+            let chunk_bytes = ny * trace_bytes;
+
+            std::thread::scope(|s| {
+                for (local_ix, out_il_buf) in batch_buf.chunks_mut(chunk_bytes).enumerate() {
+                    let ix = il_start + local_ix;
+                    s.spawn(move || {
+                        let u = ix as f32 / (nx - 1) as f32;
+                        for iy in 0..ny {
+                            let v = iy as f32 / (ny - 1) as f32;
+                            let seq = (ix * ny + iy + 1) as i32;
+                            let il = 1000 + ix as i32;
+                            let xl = 2000 + iy as i32;
+                            let cdp_x = 450_000 + (ix as i32) * 12;
+                            let cdp_y = 6_120_000 + (iy as i32) * 12;
+                            let elev = (-85.0 + 6.0 * (u * 4.2).sin() + 4.0 * (v * 3.7).cos()) as i32;
+
+                            let mut th = TraceHeader {
+                                trace_seq_line: seq,
+                                trace_seq_file: seq,
+                                field_record: il,
+                                trace_number: (iy + 1) as i32,
+                                cdp: seq,
+                                cdp_trace: 1,
+                                trace_id_code: 1,
+                                offset: ((u - 0.5).hypot(v - 0.5) * 2400.0) as i32,
+                                receiver_elev: elev,
+                                source_elev: -6,
+                                coord_scalar: 1,
+                                source_x: cdp_x,
+                                source_y: cdp_y,
+                                group_x: cdp_x,
+                                group_y: cdp_y,
+                                sample_count: nz as i16,
+                                sample_interval_us: 2000,
+                                cdp_x,
+                                cdp_y,
+                                inline_no: il,
+                                crossline_no: xl,
+                                raw: [0u8; 240],
+                                delay_recording_ms: 0,
+                            };
+                            th.sync_to_raw();
+
+                            let off = iy * trace_bytes;
+                            out_il_buf[off..off + 240].copy_from_slice(&th.raw);
+
+                            // Salt diapir centered at (0.27, 0.31)
+                            let dsu = (u - 0.27) * 1.15;
+                            let dsv = v - 0.31;
+                            let r_salt = (dsu * dsu + dsv * dsv).sqrt();
+                            let salt_top_ms = 510.0 + 2800.0 * r_salt * r_salt;
+                            let salt_uplift = 115.0 * (-(r_salt * r_salt) / 0.042).exp();
+
+                            // Rollover anticline centered at (0.68, 0.60)
+                            let dru = u - 0.68;
+                            let drv = v - 0.60;
+                            let r_roll = (dru * dru + drv * drv).sqrt();
+                            let rollover = -52.0 * (-(r_roll * r_roll) / 0.055).exp();
+
+                            // Meandering submarine channel around t ~ 468 ms
+                            let v_chan = 0.62 + 0.14 * (u * 9.2).sin() + 0.04 * (u * 18.5).cos();
+                            let d_chan = (v - v_chan).abs();
+                            let chan_incision = 22.0 * (-(d_chan * d_chan) / 0.0009).exp();
+
+                            // Unconformity surface ~ 365 ms
+                            let t_unconf = 365.0 + 28.0 * u - 14.0 * v;
+
+                            for iz in 0..nz {
+                                let t = iz as f32 * dt_ms;
+                                let z_norm = t / max_t;
+
+                                // Conjugate listric growth fault plane
+                                let f_dist = u - (0.52 + 0.11 * (v - 0.5) + 0.19 * z_norm);
+                                let fault_throw = if t > 180.0 {
+                                    let growth = ((t - 180.0) / 900.0).clamp(0.0, 1.2);
+                                    32.0 * growth * (f_dist * 65.0).tanh()
+                                } else {
+                                    0.0
+                                };
+                                let fault_damage = 1.0 - 0.68 * (-(f_dist * f_dist) / 0.00018).exp();
+
+                                let mut val = if t < 62.0 {
+                                    // Water column (very quiet)
+                                    0.0
+                                } else if t < t_unconf {
+                                    // Shallow post-unconformity clinoforms
+                                    let t_strat = t - 26.0 * u - 12.0 * v - 8.0 * (u * 5.0).sin();
+                                    Self::sample_ref_table(unc_slice, t_strat + 60.0)
+                                } else if t > salt_top_ms {
+                                    // Chaotic low-amplitude halite interior + strong Top Salt reflection (zero checkerboard!)
+                                    let dt_salt = t - salt_top_ms;
+                                    let top_salt = 1.45 * (1.0 - 0.018 * dt_salt * dt_salt) * (-0.009 * dt_salt * dt_salt).exp();
+                                    let s1 = (u * 92.0 + v * 47.0 + t * 0.055).sin() * (t * 0.17 - v * 73.0).cos();
+                                    let s2 = (v * 108.0 - u * 61.0 + t * 0.09).sin() * (t * 0.23 + u * 53.0).cos();
+                                    let halite = 0.085 * (0.65 * s1 + 0.35 * s2);
+                                    top_salt + halite
+                                } else {
+                                    // Pre-unconformity folded & faulted strata
+                                    let flank_drag = salt_uplift * ((t - 320.0) / 500.0).clamp(0.0, 1.3);
+                                    let chan_warp = if (t - 468.0).abs() < 45.0 { chan_incision } else { 0.0 };
+                                    let t_strat = t + flank_drag - rollover - fault_throw - chan_warp + 38.0 * u - 22.0 * v;
+                                    let mut base_amp = 1.28 * Self::sample_ref_table(ref_slice, t_strat + 120.0) * fault_damage;
+
+                                    // Channel sand bright fill
+                                    if d_chan < 0.038 {
+                                        let dt_c = t - (468.0 + chan_incision * 0.5);
+                                        base_amp += 0.85 * (-(d_chan * d_chan) / 0.0007).exp() * (-0.025 * dt_c * dt_c).exp();
+                                    }
+
+                                    // Gas bright-spot + horizontal flat-spot at t = 636 ms in rollover crest
+                                    if r_roll < 0.22 && f_dist > 0.01 {
+                                        let trap_w = (-(r_roll * r_roll) / 0.022).exp();
+                                        let t_top_res = 605.0 + rollover * 0.65;
+                                        if t >= t_top_res - 14.0 && t <= 638.0 {
+                                            let dt_top = t - t_top_res;
+                                            base_amp -= 1.35 * trap_w * (-0.03 * dt_top * dt_top).exp();
+                                            let dt_flat = t - 636.0;
+                                            base_amp += 1.15 * trap_w * (-0.045 * dt_flat * dt_flat).exp();
+                                        }
+                                    }
+                                    base_amp
+                                };
+
+                                // Angular unconformity reflection
+                                let dt_u = t - t_unconf;
+                                if dt_u.abs() < 16.0 {
+                                    val += 0.55 * (1.0 - 0.02 * dt_u * dt_u) * (-0.012 * dt_u * dt_u).exp();
+                                }
+
+                                // Subtle spatially coherent acquisition/migration texture
+                                let h = ((ix.wrapping_mul(2654435761)) ^ (iy.wrapping_mul(2246822519)) ^ (iz.wrapping_mul(3266489917))) as u32;
+                                let micro = (((h & 0x3FF) as f32) / 512.0 - 1.0) * 0.028;
+                                val = (val + micro) * (1.0 - 0.22 * z_norm);
+
+                                let s_off = off + 240 + iz * 4;
+                                out_il_buf[s_off..s_off + 4].copy_from_slice(&val.to_be_bytes());
+                            }
+                        }
+                    });
+                }
+            });
+
+            writer
+                .write_all(&batch_buf)
+                .map_err(|e| format!("Trace write error: {e}"))?;
+            il_start = il_end;
+        }
+
+        writer.flush().map_err(|e| format!("Flush error: {e}"))?;
+        Ok(())
+    }
+
+    /// Evaluate a Ricker-like seismic smiley signature centered at `(cx, cy)` with radius `rad`
+    /// on a 2D slice coordinate `(x, y)` so it renders as crisp positive/negative seismic phase rings!
+    #[inline]
+    fn seismic_smiley_2d(x: f32, y: f32, cx: f32, cy: f32, rad: f32, wink: f32) -> f32 {
+        let dx = (x - cx) / rad;
+        let dy = (y - cy) / rad;
+        let r = (dx * dx + dy * dy).sqrt();
+        if r > 1.35 {
+            return 0.0;
+        }
+        let wave_ring = |d: f32, w: f32| -> f32 {
+            let s = d / w;
+            (1.0 - 1.6 * s * s) * (-0.9 * s * s).exp()
+        };
+
+        // Outer face ring
+        let mut out = 1.25 * wave_ring(r - 0.92, 0.075);
+
+        // Left eye at (-0.34, -0.26)
+        let dl = ((dx + 0.34).powi(2) + (dy + 0.26).powi(2)).sqrt();
+        out += 1.35 * (-((dl / 0.13).powi(2))).exp();
+
+        // Right eye at (+0.34, -0.26) — squints into a horizontal wink line when `wink > 0`!
+        let rx_e = (dx - 0.34) / (0.13 + 0.07 * wink);
+        let ry_e = (dy + 0.26) / (0.13 * (1.0 - 0.72 * wink).max(0.035));
+        let dr = (rx_e * rx_e + ry_e * ry_e).sqrt();
+        out += 1.35 * (-(dr * dr)).exp();
+
+        // Smile arc in lower half (dy > 0.02, radius ~ 0.54)
+        if dy > -0.02 {
+            let ang = dx.atan2(dy);
+            if ang.abs() < 1.12 {
+                let d_arc = (r - 0.54).abs();
+                let taper = (1.0 - (ang.abs() / 1.12).powi(4)).max(0.0);
+                out += 1.45 * taper * wave_ring(d_arc, 0.075);
+            }
+        }
+        out
+    }
+
+    /// Generate `count` (e.g. 60) high-resolution 3D SEG-Y volumes (`192 x 192 x 360`, ~56 MB each)
+    /// in parallel for a 4D 3D-cutaway animation:
+    /// - Act 1 (frames 0..22): 3D airgun seismic shot & expanding/reflecting spherical wavefronts
+    /// - Act 2 (frames 16..42): buoyant subsurface plume rising & doming up sedimentary horizons
+    /// - Act 3 (frames 35..59): FWI anomaly focusing into a crisp 3D seismic smiley that winks!
+    pub fn export_showcase_4d_series(out_dir: &Path, count: usize) -> Result<(), String> {
+        std::fs::create_dir_all(out_dir).map_err(|e| format!("mkdir failed: {e}"))?;
+        let nx = 192usize;
+        let ny = 192usize;
+        let nz = 360usize;
+        let dt_ms = 2.0_f32;
+        let max_t = nz as f32 * dt_ms;
+        let ref_tbl = Self::build_dense_reflectivity_table(max_t + 240.0);
+        let ref_slice = ref_tbl.as_slice();
+
+        let n_threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(1, 12);
+
+        let indices: Vec<usize> = (0..count).collect();
+        let mut first_err: Option<String> = None;
+
+        for batch in indices.chunks(n_threads) {
+            let results: Vec<Result<(), String>> = std::thread::scope(|s| {
+                let mut handles = Vec::with_capacity(batch.len());
+                for &iter in batch {
+                    handles.push(s.spawn(move || -> Result<(), String> {
+                        let p_norm = if count > 1 {
+                            iter as f32 / (count - 1) as f32
+                        } else {
+                            1.0
+                        };
+                        let fname = out_dir.join(format!("fwi_wave_iter_{:03}.sgy", iter + 1));
+                        let file = File::create(&fname).map_err(|e| format!("create {}: {e}", fname.display()))?;
+                        let mut writer = BufWriter::with_capacity(4 * 1024 * 1024, file);
+
+                        let ebcdic = format!(
+                            "C 1 CLIENT: SIMPLE SEISMIC VIEWER         SURVEY: 4D WAVEFIELD & PLUME 3D CUBE\n\
+                             C 2 ITERATION {:03}/{:03}                   GRID: 192 IL X 192 XL X 360 SAMPLES",
+                            iter + 1,
+                            count
+                        );
+                        writer.write_all(&ascii_to_ebcdic(&ebcdic)).map_err(|e| e.to_string())?;
+
+                        let mut bin = BinaryHeader {
+                            job_id: 4000 + iter as i32,
+                            line_number: 1000,
+                            reel_number: (iter + 1) as i32,
+                            sample_interval_us: 2000,
+                            samples_per_trace: nz as i16,
+                            data_sample_format: 5,
+                            segy_revision: 0x0100,
+                            fixed_length_flag: 1,
+                            ..Default::default()
+                        };
+                        bin.sync_to_raw();
+                        writer.write_all(&bin.raw).map_err(|e| e.to_string())?;
+
+                        // Animation phase weights
+                        // Act 1: Expanding 3D spherical shot wavefront + reflection
+                        let shot_env = (1.0 - ((p_norm - 0.48) / 0.18).clamp(0.0, 1.0)).powi(2);
+                        let r_front = 0.04 + 1.45 * (p_norm / 0.52).clamp(0.0, 1.3);
+
+                        // Act 2: Rising buoyant plume (p_norm 0.22 -> 0.75)
+                        let plume_prog = ((p_norm - 0.20) / 0.50).clamp(0.0, 1.0);
+                        let plume_fade = 1.0 - ((p_norm - 0.68) / 0.16).clamp(0.0, 1.0);
+                        let plume_w_head = 0.90 - 0.48 * plume_prog;
+                        let uplift_strength = 48.0 * (plume_prog * std::f32::consts::PI * 0.5).sin();
+
+                        // Act 3: 3D Cutaway Smiley emergence + wink + celebration ripple (p_norm 0.56 -> 1.0)
+                        let smile_t = ((p_norm - 0.55) / 0.16).clamp(0.0, 1.0);
+                        let smile_env = smile_t * smile_t * (3.0 - 2.0 * smile_t);
+                        // Wink peaks around iter 48..54 (p_norm ~ 0.80..0.90)
+                        let wink_d = (p_norm - 0.84) / 0.065;
+                        let wink = (-wink_d * wink_d).exp();
+                        // Final ripple on Z-slice floor (p_norm 0.78 -> 1.0)
+                        let rip_prog = ((p_norm - 0.76) / 0.24).clamp(0.0, 1.0);
+
+                        let trace_bytes = 240 + nz * 4;
+                        let mut il_buf = vec![0u8; ny * trace_bytes];
+
+                        for ix in 0..nx {
+                            let u = ix as f32 / (nx - 1) as f32;
+                            for iy in 0..ny {
+                                let v = iy as f32 / (ny - 1) as f32;
+                                let seq = (ix * ny + iy + 1) as i32;
+                                let il = 1000 + ix as i32;
+                                let xl = 2000 + iy as i32;
+                                let mut th = TraceHeader {
+                                    trace_seq_line: seq,
+                                    trace_seq_file: seq,
+                                    field_record: il,
+                                    trace_number: (iy + 1) as i32,
+                                    cdp: seq,
+                                    cdp_trace: 1,
+                                    trace_id_code: 1,
+                                    sample_count: nz as i16,
+                                    sample_interval_us: 2000,
+                                    cdp_x: 450_000 + (ix as i32) * 15,
+                                    cdp_y: 6_120_000 + (iy as i32) * 15,
+                                    inline_no: il,
+                                    crossline_no: xl,
+                                    ..Default::default()
+                                };
+                                th.sync_to_raw();
+
+                                let off = iy * trace_bytes;
+                                il_buf[off..off + 240].copy_from_slice(&th.raw);
+
+                                // Distance from cutaway focal axis (0.30, 0.30) and center (0.50, 0.50)
+                                let d_center = ((u - 0.50).powi(2) + (v - 0.50).powi(2)).sqrt();
+                                let dome = -36.0 * (-(d_center * d_center) / 0.08).exp() - uplift_strength * (-(d_center * d_center) / 0.045).exp();
+
+                                // Precompute smiley on horizontal floor (centered in front open quadrant 0.73, 0.73)
+                                let floor_smiley = if smile_env > 0.001 {
+                                    Self::seismic_smiley_2d(u, v, 0.72, 0.72, 0.21, wink)
+                                } else {
+                                    0.0
+                                };
+
+                                for iz in 0..nz {
+                                    let w = iz as f32 / (nz - 1) as f32;
+                                    let t = iz as f32 * dt_ms;
+
+                                    // 1) Base geological stratigraphy (attenuated slightly so dynamic wavefield pops)
+                                    let f_shift = 20.0 * ((u - 0.54 - 0.15 * w) * 45.0).tanh();
+                                    let t_strat = t + dome * (0.4 + 0.8 * w) - f_shift + 24.0 * u - 16.0 * v;
+                                    let mut amp = 0.42 * Self::sample_ref_table(ref_slice, t_strat + 90.0);
+
+                                    // 2) Act 1: Expanding 3D spherical shot from (0.32, 0.32, 0.05) + reservoir reflection
+                                    if shot_env > 0.002 {
+                                        let dist1 = ((u - 0.32).powi(2) + (v - 0.32).powi(2) + (w - 0.05).powi(2)).sqrt();
+                                        let s1 = (dist1 - r_front) / 0.032;
+                                        if s1.abs() < 3.2 {
+                                            amp += 1.45 * shot_env * (1.0 - 1.8 * s1 * s1) * (-0.85 * s1 * s1).exp();
+                                        }
+                                        // Reflected wavefront from w = 0.60 mirror source at w = 1.15
+                                        if r_front > 0.55 {
+                                            let dist_ref = ((u - 0.32).powi(2) + (v - 0.32).powi(2) + (w - 1.15).powi(2)).sqrt();
+                                            let sr = (dist_ref - r_front) / 0.036;
+                                            if sr.abs() < 3.2 && w < 0.62 {
+                                                amp -= 0.95 * shot_env * (1.0 - 1.8 * sr * sr) * (-0.85 * sr * sr).exp();
+                                            }
+                                        }
+                                    }
+
+                                    // 3) Act 2: Rising swirling 3D plume & vortex rings
+                                    if plume_prog > 0.001 && plume_fade > 0.001 && w >= plume_w_head - 0.08 {
+                                        let r_plume = ((u - 0.55).powi(2) + (v - 0.55).powi(2)).sqrt();
+                                        let head_d = ((u - 0.55).powi(2) + (v - 0.55).powi(2) + ((w - plume_w_head) * 1.3).powi(2)).sqrt();
+                                        let vortex = (18.0 * head_d - 16.0 * plume_prog).cos() * (-(head_d * head_d) / 0.035).exp();
+                                        let stem = (-((r_plume / 0.085).powi(2))).exp() * (26.0 * (w - plume_w_head)).sin() * 0.55;
+                                        amp += 1.25 * plume_fade * (vortex + stem);
+                                    }
+
+                                    // 4) Act 3: Crisp 3D Cutaway Smiley on both vertical walls AND horizontal floor!
+                                    if smile_env > 0.001 {
+                                        // Crossline wall (near v = 0.585, u in 0..0.585): center (u=0.29, w=0.33)
+                                        let dv_wall = (v - 0.585) / 0.055;
+                                        if dv_wall.abs() < 2.5 {
+                                            let sm_xl = Self::seismic_smiley_2d(u, w, 0.29, 0.32, 0.21, wink);
+                                            amp += smile_env * (-0.5 * dv_wall * dv_wall).exp() * sm_xl;
+                                        }
+                                        // Inline wall (near u = 0.585, v in 0..0.585): center (v=0.29, w=0.32)
+                                        let du_wall = (u - 0.585) / 0.055;
+                                        if du_wall.abs() < 2.5 {
+                                            let sm_il = Self::seismic_smiley_2d(v, w, 0.29, 0.32, 0.21, wink);
+                                            amp += smile_env * (-0.5 * du_wall * du_wall).exp() * sm_il;
+                                        }
+                                        // Horizontal Z-slice floor (near w = 0.60): front quadrant smiley + celebration ripples
+                                        let dw_floor = (w - 0.60) / 0.045;
+                                        if dw_floor.abs() < 2.5 {
+                                            let w_gauss = (-0.5 * dw_floor * dw_floor).exp();
+                                            amp += smile_env * w_gauss * floor_smiley;
+                                            if rip_prog > 0.01 {
+                                                let d_rip = (((u - 0.72).powi(2) + (v - 0.72).powi(2)).sqrt() - (0.22 + 0.45 * rip_prog)) / 0.028;
+                                                if d_rip.abs() < 3.0 {
+                                                    amp += 0.85 * (1.0 - rip_prog * 0.5) * w_gauss * (1.0 - 1.6 * d_rip * d_rip) * (-0.9 * d_rip * d_rip).exp();
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    let s_off = off + 240 + iz * 4;
+                                    il_buf[s_off..s_off + 4].copy_from_slice(&amp.to_be_bytes());
+                                }
+                            }
+                            writer.write_all(&il_buf).map_err(|e| e.to_string())?;
+                        }
+                        writer.flush().map_err(|e| e.to_string())?;
+                        Ok(())
+                    }));
+                }
+                handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("worker panicked".into()))).collect()
+            });
+
+            for res in results {
+                if let Err(e) = res {
+                    first_err = Some(e);
+                    break;
+                }
+            }
+            if first_err.is_some() {
+                break;
+            }
+        }
+
+        if let Some(e) = first_err {
+            Err(e)
+        } else {
+            Ok(())
+        }
     }
 }
 
