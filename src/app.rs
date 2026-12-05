@@ -99,7 +99,7 @@ impl Default for RemotePaletteState {
 
 /// Configurable URL for online documentation (Help -> Documentation).
 pub const DOCS_URL: &str =
-    "http://localhost:3000/murellos/ViscopuppyViewer/src/branch/ui/docs/src/SUMMARY.md";
+    "http://localhost:3000/murellos/ViscopuppyViewer/src/branch/main/docs/index.md";
 
 #[cfg(target_os = "macos")]
 struct MacMenuBar {
