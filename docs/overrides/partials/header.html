@@ -38,6 +38,9 @@
         </li>
       {% endfor %}
     </ul>
+    {% if config.extra.alternate %}
+      {% include "partials/alternate.html" %}
+    {% endif %}
     {% if "material/search" in config.plugins %}
       {% set search = config.plugins["material/search"] | attr("config") %}
       {% if search.enabled %}

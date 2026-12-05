@@ -6,7 +6,7 @@ hide:
 
 <div class="ssv-hero" markdown>
 
-<img src="assets/logo-badge.png" alt="Simple Seismic Viewer" width="84" />
+![Simple Seismic Viewer](assets/logo-badge.png){ width="84" }
 
 # Simple Seismic Viewer
 
