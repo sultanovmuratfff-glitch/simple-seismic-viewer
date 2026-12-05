@@ -93,10 +93,52 @@ impl Vec3 {
     }
 }
 
-struct Quad {
+struct TexQuad {
     pts: [Pos2; 4],
+    uvs: [Pos2; 4],
     depth: f32,
-    color: Color32,
+}
+
+#[derive(Clone)]
+struct CachedCubeAtlas {
+    key: u64,
+    tex: egui::TextureHandle,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rasterize_slice_tile(
+    atlas: &mut [Color32],
+    atlas_w: usize,
+    tile_x: usize,
+    tile_y: usize,
+    tile_w: usize,
+    tile_h: usize,
+    slice: &Slice2D,
+    lo: f32,
+    hi: f32,
+    gain: f32,
+    pol: f32,
+    cmap: Colormap,
+) {
+    for py in 0..tile_h {
+        let v = if tile_h > 1 {
+            py as f32 / (tile_h - 1) as f32
+        } else {
+            0.5
+        };
+        let row_off = (tile_y + py) * atlas_w + tile_x;
+        for px in 0..tile_w {
+            let u = if tile_w > 1 {
+                px as f32 / (tile_w - 1) as f32
+            } else {
+                0.5
+            };
+            let amp = sample_slice_bilinear(slice, u, v);
+            let norm = normalize_range(amp, lo, hi, gain) * pol;
+            let rgb = map_amplitude_to_rgb(norm, cmap);
+            atlas[row_off + px] = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+        }
+    }
 }
 
 fn project(p: Vec3, yaw: f32, pitch: f32, center: Pos2, scale: f32) -> (Pos2, f32) {
@@ -209,10 +251,6 @@ pub fn render_cube_3d(
     let (lo, hi) = compute_clip_range(&vol.sampled_values, clip_mode, clip_percentile, clip_min, clip_max);
     *eff_range_out = (lo, hi);
 
-    let mut quads: Vec<Quad> = Vec::with_capacity(7200);
-    let res_u = 38usize;
-    let res_v = 38usize;
-
     let eff_inline = slices.inline.map(|(_, i)| i).unwrap_or(inline_idx);
     let eff_xline = slices.xline.map(|(_, i)| i).unwrap_or(xline_idx);
     let eff_time = slices.time.map(|(_, i)| i).unwrap_or(time_idx);
@@ -233,84 +271,175 @@ pub fn render_cube_3d(
         0.5
     };
 
-    // Helper to push a subdivided slice quad grid
-    let mut add_grid_slice = |nu: usize, nv: usize, eval: &dyn Fn(f32, f32) -> (Vec3, f32)| {
-        for i in 0..nu {
-            let s0 = i as f32 / nu as f32;
-            let s1 = (i + 1) as f32 / nu as f32;
-            let sm = 0.5 * (s0 + s1);
-            for j in 0..nv {
-                let t0 = j as f32 / nv as f32;
-                let t1 = (j + 1) as f32 / nv as f32;
-                let tm = 0.5 * (t0 + t1);
+    // Build / reuse 2x2 GPU texture atlas (512x512 per slice -> 1024x1024 RGBA)
+    const TILE: usize = 512;
+    const ATLAS_W: usize = TILE * 2;
+    const ATLAS_H: usize = TILE * 2;
+    let pol = if reversed_polarity { -1.0_f32 } else { 1.0_f32 };
 
-                let (p00, _) = eval(s0, t0);
-                let (p10, _) = eval(s1, t0);
-                let (p11, _) = eval(s1, t1);
-                let (p01, _) = eval(s0, t1);
-                let (_, amp) = eval(sm, tm);
-
-                let (q0, d0) = project(p00, state.yaw_deg, state.pitch_deg, center, scale);
-                let (q1, d1) = project(p10, state.yaw_deg, state.pitch_deg, center, scale);
-                let (q2, d2) = project(p11, state.yaw_deg, state.pitch_deg, center, scale);
-                let (q3, d3) = project(p01, state.yaw_deg, state.pitch_deg, center, scale);
-
-                let pol = if reversed_polarity { -1.0 } else { 1.0 };
-                let norm = normalize_range(amp, lo, hi, gain) * pol;
-                let rgb = map_amplitude_to_rgb(norm, cmap);
-                quads.push(Quad {
-                    pts: [q0, q1, q2, q3],
-                    depth: 0.25 * (d0 + d1 + d2 + d3),
-                    color: Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
-                });
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    {
+        use std::hash::Hash;
+        vol.name.hash(&mut hasher);
+        state.show_inline.hash(&mut hasher);
+        state.show_xline.hash(&mut hasher);
+        state.show_time.hash(&mut hasher);
+        state.show_cut.hash(&mut hasher);
+        eff_inline.hash(&mut hasher);
+        eff_xline.hash(&mut hasher);
+        eff_time.hash(&mut hasher);
+        (cmap as u8).hash(&mut hasher);
+        reversed_polarity.hash(&mut hasher);
+        lo.to_bits().hash(&mut hasher);
+        hi.to_bits().hash(&mut hasher);
+        gain.to_bits().hash(&mut hasher);
+        if let Some((sl, _)) = slices.inline {
+            (sl.cols, sl.rows, sl.data.first().map(|v| v.to_bits()), sl.data.get(sl.data.len() / 2).map(|v| v.to_bits())).hash(&mut hasher);
+        }
+        if let Some((sl, _)) = slices.xline {
+            (sl.cols, sl.rows, sl.data.first().map(|v| v.to_bits()), sl.data.get(sl.data.len() / 2).map(|v| v.to_bits())).hash(&mut hasher);
+        }
+        if let Some((sl, _)) = slices.time {
+            (sl.cols, sl.rows, sl.data.first().map(|v| v.to_bits()), sl.data.get(sl.data.len() / 2).map(|v| v.to_bits())).hash(&mut hasher);
+        }
+        if let Some((sl, az, dip, off)) = slices.cut {
+            (sl.cols, sl.rows, az.to_bits(), dip.to_bits(), off.to_bits()).hash(&mut hasher);
+        }
+    }
+    let atlas_key = std::hash::Hasher::finish(&hasher);
+    let cache_id = egui::Id::new(("cube3d_atlas_tex", pane_id));
+    let cached: Option<CachedCubeAtlas> = ui.ctx().data_mut(|d| d.get_temp(cache_id));
+    let atlas_tex = match cached {
+        Some(c) if c.key == atlas_key => c.tex,
+        _ => {
+            let mut pixels = vec![Color32::WHITE; ATLAS_W * ATLAS_H];
+            if state.show_inline {
+                if let Some((sl, _)) = slices.inline {
+                    rasterize_slice_tile(&mut pixels, ATLAS_W, 0, 0, TILE, TILE, sl, lo, hi, gain, pol, cmap);
+                }
             }
+            if state.show_xline {
+                if let Some((sl, _)) = slices.xline {
+                    rasterize_slice_tile(&mut pixels, ATLAS_W, TILE, 0, TILE, TILE, sl, lo, hi, gain, pol, cmap);
+                }
+            }
+            if state.show_time {
+                if let Some((sl, _)) = slices.time {
+                    rasterize_slice_tile(&mut pixels, ATLAS_W, 0, TILE, TILE, TILE, sl, lo, hi, gain, pol, cmap);
+                }
+            }
+            if state.show_cut {
+                if let Some((sl, _, _, _)) = slices.cut {
+                    rasterize_slice_tile(&mut pixels, ATLAS_W, TILE, TILE, TILE, TILE, sl, lo, hi, gain, pol, cmap);
+                }
+            }
+            let img = egui::ColorImage {
+                size: [ATLAS_W, ATLAS_H],
+                pixels,
+            };
+            let tex = ui.ctx().load_texture(
+                format!("cube3d_atlas_{pane_id}"),
+                img,
+                egui::TextureOptions::LINEAR,
+            );
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(
+                    cache_id,
+                    CachedCubeAtlas {
+                        key: atlas_key,
+                        tex: tex.clone(),
+                    },
+                );
+            });
+            tex
         }
     };
 
-    // 1. Inline slice (constant u = u_inline)
-    if state.show_inline {
-        if let Some((sl, _)) = slices.inline {
-            let u_max_v = if state.cutaway_mode { v_xline } else { 1.0 };
-            add_grid_slice(res_u, res_v, &|s, t| {
+    let mut quads: Vec<TexQuad> = Vec::with_capacity(6400);
+    let res_u = 40usize;
+    let res_v = 40usize;
+
+    // Helper to push a subdivided textured slice quad grid mapped to an atlas quadrant
+    let tile_uv = |tx: usize, ty: usize, u: f32, v: f32| -> Pos2 {
+        let pad = 0.5 / ATLAS_W as f32;
+        let base_u = (tx * TILE) as f32 / ATLAS_W as f32;
+        let base_v = (ty * TILE) as f32 / ATLAS_H as f32;
+        let span = (TILE as f32 - 1.0) / ATLAS_W as f32;
+        Pos2::new(
+            base_u + pad + u.clamp(0.0, 1.0) * span,
+            base_v + pad + v.clamp(0.0, 1.0) * span,
+        )
+    };
+
+    let mut add_textured_slice =
+        |nu: usize, nv: usize, tx: usize, ty: usize, eval: &dyn Fn(f32, f32) -> (Vec3, f32, f32)| {
+            for i in 0..nu {
+                let s0 = i as f32 / nu as f32;
+                let s1 = (i + 1) as f32 / nu as f32;
+                for j in 0..nv {
+                    let t0 = j as f32 / nv as f32;
+                    let t1 = (j + 1) as f32 / nv as f32;
+
+                    let (p00, u00, v00) = eval(s0, t0);
+                    let (p10, u10, v10) = eval(s1, t0);
+                    let (p11, u11, v11) = eval(s1, t1);
+                    let (p01, u01, v01) = eval(s0, t1);
+
+                    let (q0, d0) = project(p00, state.yaw_deg, state.pitch_deg, center, scale);
+                    let (q1, d1) = project(p10, state.yaw_deg, state.pitch_deg, center, scale);
+                    let (q2, d2) = project(p11, state.yaw_deg, state.pitch_deg, center, scale);
+                    let (q3, d3) = project(p01, state.yaw_deg, state.pitch_deg, center, scale);
+
+                    quads.push(TexQuad {
+                        pts: [q0, q1, q2, q3],
+                        uvs: [
+                            tile_uv(tx, ty, u00, v00),
+                            tile_uv(tx, ty, u10, v10),
+                            tile_uv(tx, ty, u11, v11),
+                            tile_uv(tx, ty, u01, v01),
+                        ],
+                        depth: 0.25 * (d0 + d1 + d2 + d3),
+                    });
+                }
+            }
+        };
+
+    // 1. Inline slice (constant u = u_inline) -> tile (0, 0)
+    if state.show_inline && slices.inline.is_some() {
+        let u_max_v = if state.cutaway_mode { v_xline } else { 1.0 };
+        if u_max_v > 0.005 {
+            add_textured_slice(res_u, res_v, 0, 0, &|s, t| {
                 let v = s * u_max_v;
                 let w = t;
-                let p = box_pt(u_inline, v, w);
-                let amp = sample_slice_bilinear(sl, v, w);
-                (p, amp)
+                (box_pt(u_inline, v, w), v, w)
             });
         }
     }
 
-    // 2. Crossline slice (constant v = v_xline)
-    if state.show_xline {
-        if let Some((sl, _)) = slices.xline {
-            let u_max = if state.cutaway_mode { u_inline } else { 1.0 };
-            add_grid_slice(res_u, res_v, &|s, t| {
+    // 2. Crossline slice (constant v = v_xline) -> tile (1, 0)
+    if state.show_xline && slices.xline.is_some() {
+        let u_max = if state.cutaway_mode { u_inline } else { 1.0 };
+        if u_max > 0.005 {
+            add_textured_slice(res_u, res_v, 1, 0, &|s, t| {
                 let u = s * u_max;
                 let w = t;
-                let p = box_pt(u, v_xline, w);
-                let amp = sample_slice_bilinear(sl, u, w);
-                (p, amp)
+                (box_pt(u, v_xline, w), u, w)
             });
         }
     }
 
-    // 3. Time slice (constant w = w_time)
-    if state.show_time {
-        if let Some((sl, _)) = slices.time {
-            add_grid_slice(res_u, res_v, &|s, t| {
-                let u = s;
-                let v = t;
-                let p = box_pt(u, v, w_time);
-                let amp = sample_slice_bilinear(sl, u, v);
-                (p, amp)
-            });
-        }
+    // 3. Time slice (constant w = w_time) -> tile (0, 1)
+    if state.show_time && slices.time.is_some() {
+        add_textured_slice(res_u, res_v, 0, 1, &|s, t| {
+            let u = s;
+            let v = t;
+            (box_pt(u, v, w_time), u, v)
+        });
     }
 
-    // 4. Arbitrary Cut Plane (oblique / vertical slice through the cube)
+    // 4. Arbitrary Cut Plane (oblique / vertical slice through the cube) -> tile (1, 1)
     if state.show_cut {
-        if let Some((sl, cut_az, cut_dip, cut_off)) = slices.cut {
+        if let Some((_, cut_az, cut_dip, cut_off)) = slices.cut {
             let az = cut_az.to_radians();
             let dip = cut_dip.to_radians();
             let dir_x = az.cos();
@@ -320,27 +449,33 @@ pub fn render_cube_3d(
             let off = cut_off.clamp(-0.45, 0.45);
             let dip_shift = dip.tan() * 0.35;
 
-            add_grid_slice(res_u, res_v, &|s, t| {
+            add_textured_slice(res_u, res_v, 1, 1, &|s, t| {
                 let ss = s - 0.5;
                 let w = t;
                 let u = (0.5 + ss * dir_x + off * norm_x + (w - 0.5) * dip_shift * norm_x).clamp(0.0, 1.0);
                 let v = (0.5 + ss * dir_y + off * norm_y + (w - 0.5) * dip_shift * norm_y).clamp(0.0, 1.0);
-                let p = box_pt(u, v, w);
-                let amp = sample_slice_bilinear(sl, s, t);
-                (p, amp)
+                (box_pt(u, v, w), s, t)
             });
         }
     }
 
-    // Painter's algorithm sort: far (small y2) to near (large y2)
+    // Painter's algorithm sort: far (small y2) to near (large y2), emitted as one GPU mesh
     quads.sort_by(|a, b| a.depth.partial_cmp(&b.depth).unwrap_or(std::cmp::Ordering::Equal));
-    for q in quads {
-        painter.add(egui::Shape::convex_polygon(
-            q.pts.to_vec(),
-            q.color,
-            Stroke::NONE,
-        ));
+    let mut mesh = egui::Mesh::with_texture(atlas_tex.id());
+    mesh.vertices.reserve(quads.len() * 4);
+    mesh.indices.reserve(quads.len() * 6);
+    for q in &quads {
+        let base = mesh.vertices.len() as u32;
+        for k in 0..4 {
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: q.pts[k],
+                uv: q.uvs[k],
+                color: Color32::WHITE,
+            });
+        }
+        mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
+    painter.add(egui::Shape::mesh(mesh));
 
     // Highlight active slice / cut plane border
     let draw_plane_outline = |corners: [Vec3; 4], col: Color32, width: f32| {
@@ -357,11 +492,12 @@ pub fn render_cube_3d(
         } else {
             Color32::from_rgba_unmultiplied(80, 95, 115, 160)
         };
+        let v_end = if state.cutaway_mode { v_xline } else { 1.0 };
         draw_plane_outline(
             [
                 box_pt(u_inline, 0.0, 0.0),
-                box_pt(u_inline, 1.0, 0.0),
-                box_pt(u_inline, 1.0, 1.0),
+                box_pt(u_inline, v_end, 0.0),
+                box_pt(u_inline, v_end, 1.0),
                 box_pt(u_inline, 0.0, 1.0),
             ],
             col,
@@ -375,11 +511,12 @@ pub fn render_cube_3d(
         } else {
             Color32::from_rgba_unmultiplied(80, 95, 115, 160)
         };
+        let u_end = if state.cutaway_mode { u_inline } else { 1.0 };
         draw_plane_outline(
             [
                 box_pt(0.0, v_xline, 0.0),
-                box_pt(1.0, v_xline, 0.0),
-                box_pt(1.0, v_xline, 1.0),
+                box_pt(u_end, v_xline, 0.0),
+                box_pt(u_end, v_xline, 1.0),
                 box_pt(0.0, v_xline, 1.0),
             ],
             col,

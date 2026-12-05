@@ -78,6 +78,46 @@ pub enum AutomationStep {
         expected: bool,
     },
     CloseRemote,
+    #[serde(rename = "create_4d_series")]
+    Create4dSeries {
+        name: String,
+    },
+    #[serde(rename = "set_4d_frame")]
+    Set4dFrame {
+        index: usize,
+    },
+    #[serde(rename = "set_3d_cutaway")]
+    Set3dCutaway {
+        enabled: bool,
+    },
+    #[serde(rename = "set_3d_camera")]
+    Set3dCamera {
+        yaw_deg: f32,
+        pitch_deg: f32,
+        zoom: f32,
+    },
+    #[serde(rename = "set_3d_slices")]
+    Set3dSlices {
+        inline: usize,
+        xline: usize,
+        time: usize,
+    },
+    SetShowSubpanel {
+        visible: bool,
+    },
+    SetShowSidebar {
+        visible: bool,
+    },
+    SetLayoutGrid {
+        rows: usize,
+        cols: usize,
+    },
+    SelectWindow {
+        index: usize,
+    },
+    SetLinked {
+        linked: bool,
+    },
     SaveScreenshot {
         path: String,
     },
@@ -118,6 +158,27 @@ pub enum AutomationAction {
         virtual_hosted: Option<bool>,
     },
     CloseRemote,
+    Create4dSeries(String),
+    Set4dFrame(usize),
+    Set3dCutaway(bool),
+    Set3dCamera {
+        yaw_deg: f32,
+        pitch_deg: f32,
+        zoom: f32,
+    },
+    Set3dSlices {
+        inline: usize,
+        xline: usize,
+        time: usize,
+    },
+    SetShowSubpanel(bool),
+    SetShowSidebar(bool),
+    SetLayoutGrid {
+        rows: usize,
+        cols: usize,
+    },
+    SelectWindow(usize),
+    SetLinked(bool),
     SaveScreenshot(String),
     RequestExit(i32),
 }
@@ -316,6 +377,62 @@ impl AutomationRunner {
             }
             AutomationStep::CloseRemote => {
                 actions.push(AutomationAction::CloseRemote);
+                self.advance();
+            }
+            AutomationStep::Create4dSeries { name } => {
+                actions.push(AutomationAction::Create4dSeries(name));
+                self.advance();
+            }
+            AutomationStep::Set4dFrame { index } => {
+                actions.push(AutomationAction::Set4dFrame(index));
+                self.advance();
+            }
+            AutomationStep::Set3dCutaway { enabled } => {
+                actions.push(AutomationAction::Set3dCutaway(enabled));
+                self.advance();
+            }
+            AutomationStep::Set3dCamera {
+                yaw_deg,
+                pitch_deg,
+                zoom,
+            } => {
+                actions.push(AutomationAction::Set3dCamera {
+                    yaw_deg,
+                    pitch_deg,
+                    zoom,
+                });
+                self.advance();
+            }
+            AutomationStep::Set3dSlices {
+                inline,
+                xline,
+                time,
+            } => {
+                actions.push(AutomationAction::Set3dSlices {
+                    inline,
+                    xline,
+                    time,
+                });
+                self.advance();
+            }
+            AutomationStep::SetShowSubpanel { visible } => {
+                actions.push(AutomationAction::SetShowSubpanel(visible));
+                self.advance();
+            }
+            AutomationStep::SetShowSidebar { visible } => {
+                actions.push(AutomationAction::SetShowSidebar(visible));
+                self.advance();
+            }
+            AutomationStep::SetLayoutGrid { rows, cols } => {
+                actions.push(AutomationAction::SetLayoutGrid { rows, cols });
+                self.advance();
+            }
+            AutomationStep::SelectWindow { index } => {
+                actions.push(AutomationAction::SelectWindow(index));
+                self.advance();
+            }
+            AutomationStep::SetLinked { linked } => {
+                actions.push(AutomationAction::SetLinked(linked));
                 self.advance();
             }
             AutomationStep::SaveScreenshot { path } => {

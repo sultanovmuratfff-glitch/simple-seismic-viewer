@@ -16,7 +16,9 @@ use crate::profiles::{
     delete_profile_secret, load_profile_secret, store_profile_secret, ConnectionProfile,
     ProfileKind, ProfileStore,
 };
-use crate::segy::{HeaderPlotField, SeismicVolume, Slice2D, SliceAxis, TraceHeader};
+use crate::segy::{
+    Endian, HeaderPlotField, SegyReadSettings, SeismicVolume, Slice2D, SliceAxis, TraceHeader,
+};
 use crate::segy_ooc::SegyOutOfCoreSource;
 use crate::seismic2d::{render_seismic_2d, LayerRenderInput, Seismic2DState, Trace1DState};
 use crate::series4d::Series4D;
@@ -616,6 +618,10 @@ pub struct GViewerApp {
     headers_selected_trace: Option<usize>,
     headers_page: usize,
     headers_cached_trace: Option<(u64, usize, TraceHeader, Vec<f32>)>,
+    segy_settings_by_file: HashMap<String, SegyReadSettings>,
+    segy_settings_folder_default: Option<SegyReadSettings>,
+    segy_editor_state: Option<views::SegySettingsEditorState>,
+    dismissed_detect_banners: HashSet<u64>,
     confirm_remove_win_obj: Option<(usize, usize, String)>,
     show_about: bool,
     confirm_reset_config: bool,
@@ -907,6 +913,10 @@ impl GViewerApp {
             headers_selected_trace: None,
             headers_page: 0,
             headers_cached_trace: None,
+            segy_settings_by_file: HashMap::new(),
+            segy_settings_folder_default: None,
+            segy_editor_state: None,
+            dismissed_detect_banners: HashSet::new(),
             confirm_remove_win_obj: None,
             show_about: false,
             confirm_reset_config: false,
@@ -1057,6 +1067,8 @@ impl GViewerApp {
                     active_workspace: self.active_workspace,
                     series_4d: saved_series,
                     workspaces: saved_ws,
+                    segy_settings_by_file: self.segy_settings_by_file.clone(),
+                    segy_settings_folder_default: self.segy_settings_folder_default,
                 },
             );
         }
@@ -1080,6 +1092,10 @@ impl GViewerApp {
         self.headers_selected_trace = None;
         self.headers_page = 0;
         self.headers_cached_trace = None;
+        self.segy_settings_by_file.clear();
+        self.segy_settings_folder_default = None;
+        self.segy_editor_state = None;
+        self.dismissed_detect_banners.clear();
         self.confirm_remove_win_obj = None;
         self.anim_builder_frames.clear();
         self.anim_builder_editing = None;
@@ -1107,6 +1123,9 @@ impl GViewerApp {
             ));
             return;
         }
+
+        self.segy_settings_by_file = fcfg.segy_settings_by_file.clone();
+        self.segy_settings_folder_default = fcfg.segy_settings_folder_default;
 
         self.series_4d = fcfg
             .series_4d
@@ -1308,13 +1327,33 @@ impl GViewerApp {
         self.reprocess_all();
     }
 
+    fn effective_segy_settings_for_name(&self, file_name: &str) -> SegyReadSettings {
+        if let Some(&s) = self.segy_settings_by_file.get(file_name) {
+            return s;
+        }
+        if let Some(s) = self.segy_settings_folder_default {
+            return s;
+        }
+        SegyReadSettings::default()
+    }
+
     fn load_segy_path(&mut self, path: &std::path::Path, target_win_id: Option<usize>) {
         if let Ok(meta) = std::fs::metadata(path) {
             if let Ok(mt) = meta.modified() {
                 self.file_mtimes.insert(path.to_path_buf(), mt);
             }
         }
-        match SeismicVolume::open_out_of_core(path, self.local_io_mode, &self.cache_manager) {
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("dataset.sgy");
+        let settings = self.effective_segy_settings_for_name(file_name);
+        match SeismicVolume::open_out_of_core_with_settings(
+            path,
+            self.local_io_mode,
+            &self.cache_manager,
+            settings,
+        ) {
             Ok(vol) => self.register_loaded_volume(vol, target_win_id),
             Err(e) => {
                 self.status_msg = format!("Error opening SEG-Y: {e}");
@@ -1354,7 +1393,11 @@ impl GViewerApp {
     }
 
     pub fn refresh_ssh_config_hosts(&mut self) {
-        let custom = self.remote_sftp_cfg.ssh_config_path.trim().to_string();
+        let custom = if !self.remote_sftp_cfg.ssh_config_path.trim().is_empty() {
+            self.remote_sftp_cfg.ssh_config_path.trim().to_string()
+        } else {
+            std::env::var("SSV_SSH_CONFIG").unwrap_or_default()
+        };
         self.ssh_config_hosts = parse_ssh_config_hosts(
             (!custom.is_empty()).then(|| std::path::Path::new(&custom)),
         );
@@ -1423,7 +1466,10 @@ impl GViewerApp {
     }
 
     pub fn has_pending_jobs(&self) -> bool {
-        !self.open_jobs.is_empty() || !self.index_jobs.is_empty() || self.remote_browser_loading
+        !self.open_jobs.is_empty()
+            || !self.index_jobs.is_empty()
+            || self.remote_browser_loading
+            || self.scheduler.active_requests() > 0
     }
 
     pub fn status_message(&self) -> &str {
@@ -1519,7 +1565,8 @@ impl GViewerApp {
     }
 
     pub fn create_4d_series_from_all_volumes(&mut self, name: &str) -> bool {
-        let frames: Vec<String> = self.volumes.iter().map(|v| v.name.clone()).collect();
+        let mut frames: Vec<String> = self.volumes.iter().map(|v| v.name.clone()).collect();
+        frames.sort_by(|a, b| Series4D::natural_cmp(a, b));
         if frames.len() < 2 {
             return false;
         }
@@ -1531,8 +1578,13 @@ impl GViewerApp {
         if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
             if let Some(item) = w.items.first_mut() {
                 item.series_name = Some(name.to_string());
+                item.clip_mode = ClipMode::Manual;
+                item.clip_min = -1.20;
+                item.clip_max = 1.20;
             }
             w.scrubber_4d.frame_idx = 0;
+            w.scrubber_4d.fps = 18.0;
+            w.scrubber_4d.live_follow = false;
             w.state_2d.invalidate_texture();
         }
         self.resolve_series_4d();
@@ -1664,6 +1716,13 @@ impl GViewerApp {
         } else {
             self.volumes.iter().map(|v| v.source.uri().to_string()).collect()
         };
+        let fkey = AppConfig::folder_key_from_uri(&uri);
+        let (saved_by_file, saved_folder_default) = self
+            .app_config
+            .folders
+            .get(&fkey)
+            .map(|f| (f.segy_settings_by_file.clone(), f.segy_settings_folder_default))
+            .unwrap_or_default();
         let cache = self.cache_manager.clone();
         let telemetry = self.network_telemetry.clone();
         let rt_handle = self.scheduler.runtime_handle();
@@ -1682,6 +1741,7 @@ impl GViewerApp {
                 let cache_ref = &cache;
                 let telemetry_ref = &telemetry;
                 let rt_ref = &rt_handle;
+                let by_file_ref = &saved_by_file;
 
                 let results: Vec<(usize, Result<SeismicVolume, String>)> =
                     stream::iter(to_open.into_iter().enumerate().map(|(idx, item)| async move {
@@ -1707,8 +1767,18 @@ impl GViewerApp {
                                                 let byte_store = Arc::new(bs);
                                                 let cache_c = cache_ref.clone();
                                                 let name_c = item.name.clone();
+                                                let segy_settings = by_file_ref
+                                                    .get(&item.name)
+                                                    .copied()
+                                                    .or(saved_folder_default)
+                                                    .unwrap_or_default();
                                                 match tokio::task::spawn_blocking(move || {
-                                                    SegyOutOfCoreSource::open(byte_store, name_c, cache_c)
+                                                    SegyOutOfCoreSource::open_with_settings(
+                                                        byte_store,
+                                                        name_c,
+                                                        cache_c,
+                                                        segy_settings,
+                                                    )
                                                 })
                                                 .await
                                                 {
@@ -1783,6 +1853,13 @@ impl GViewerApp {
         } else {
             self.volumes.iter().map(|v| v.source.uri().to_string()).collect()
         };
+        let fkey = AppConfig::folder_key_from_uri(&folder_uri);
+        let (saved_by_file, saved_folder_default) = self
+            .app_config
+            .folders
+            .get(&fkey)
+            .map(|f| (f.segy_settings_by_file.clone(), f.segy_settings_folder_default))
+            .unwrap_or_default();
         let cache = self.cache_manager.clone();
         let telemetry = self.network_telemetry.clone();
         let rt_handle = self.scheduler.runtime_handle();
@@ -1803,6 +1880,7 @@ impl GViewerApp {
                 let cache_ref = &cache;
                 let telemetry_ref = &telemetry;
                 let rt_ref = &rt_handle;
+                let by_file_ref = &saved_by_file;
 
                 let results: Vec<(usize, Result<SeismicVolume, String>)> =
                     stream::iter(to_open.into_iter().enumerate().map(|(idx, item)| async move {
@@ -1823,8 +1901,18 @@ impl GViewerApp {
                                         let byte_store = Arc::new(bs);
                                         let cache_c = cache_ref.clone();
                                         let name_c = item.name.clone();
+                                        let segy_settings = by_file_ref
+                                            .get(&item.name)
+                                            .copied()
+                                            .or(saved_folder_default)
+                                            .unwrap_or_default();
                                         match tokio::task::spawn_blocking(move || {
-                                            SegyOutOfCoreSource::open(byte_store, name_c, cache_c)
+                                            SegyOutOfCoreSource::open_with_settings(
+                                                byte_store,
+                                                name_c,
+                                                cache_c,
+                                                segy_settings,
+                                            )
                                         })
                                         .await
                                         {
@@ -1901,6 +1989,102 @@ impl GViewerApp {
         }
     }
 
+    pub fn apply_segy_settings_to_volume(
+        &mut self,
+        vol_idx: usize,
+        settings: SegyReadSettings,
+        apply_to_folder: bool,
+    ) {
+        if vol_idx >= self.volumes.len() {
+            return;
+        }
+        let target_name = self.volumes[vol_idx].name.clone();
+        if apply_to_folder {
+            self.segy_settings_folder_default = if settings.is_default() {
+                None
+            } else {
+                Some(settings)
+            };
+            self.segy_settings_by_file.remove(&target_name);
+        } else if settings.is_default() {
+            self.segy_settings_by_file.remove(&target_name);
+        } else {
+            self.segy_settings_by_file.insert(target_name.clone(), settings);
+        }
+
+        let indices_to_reopen: Vec<usize> = if apply_to_folder {
+            (0..self.volumes.len())
+                .filter(|&i| {
+                    self.volumes[i].source.dataset_kind() == DatasetKind::Segy
+                        && (i == vol_idx
+                            || !self.segy_settings_by_file.contains_key(&self.volumes[i].name))
+                })
+                .collect()
+        } else {
+            vec![vol_idx]
+        };
+
+        let mut reopened_ok = 0usize;
+        let mut last_err: Option<String> = None;
+        for vi in indices_to_reopen {
+            let file_path = self.volumes[vi].file_path.clone();
+            let accent = self.volumes[vi].accent_color;
+            match self.volumes[vi].source.segy_reopen_with_settings(settings) {
+                Ok(new_src) => {
+                    let mut new_vol = SeismicVolume::from_source(new_src, file_path);
+                    new_vol.accent_color = accent;
+                    let (nx, ny, nz) = (new_vol.nx, new_vol.ny, new_vol.nz);
+                    self.volumes[vi] = new_vol;
+                    self.on_volume_filter_changed(vi);
+                    for ws in &mut self.workspaces {
+                        for w in &mut ws.windows {
+                            if w.items.iter().any(|it| it.vol_idx == vi) {
+                                w.inline_idx = (nx / 2).min(nx.saturating_sub(1));
+                                w.xline_idx = (ny / 2).min(ny.saturating_sub(1));
+                                w.time_idx = (nz / 2).min(nz.saturating_sub(1));
+                            }
+                        }
+                    }
+                    reopened_ok += 1;
+                }
+                Err(e) => {
+                    last_err = Some(e);
+                }
+            }
+        }
+
+        self.headers_selected_trace = None;
+        self.headers_cached_trace = None;
+        self.headers_page = 0;
+        self.segy_editor_state = None;
+        self.reprocess_all();
+        self.save_current_folder_config();
+
+        if let Some(e) = last_err {
+            self.status_msg = format!("Error applying SEG-Y settings: {e}");
+        } else if reopened_ok > 1 {
+            self.status_msg = format!(
+                "Applied SEG-Y geometry/byte-order settings to {reopened_ok} files in folder."
+            );
+        } else if let Some(v) = self.volumes.get(vol_idx) {
+            self.status_msg = format!(
+                "Reopened '{}' ({} × {} × {}, {})",
+                v.name,
+                v.nx,
+                v.ny,
+                v.nz,
+                v.geometry_status().label()
+            );
+        }
+    }
+
+    pub fn reset_segy_settings_for_volume(&mut self, vol_idx: usize) {
+        if let Some(v) = self.volumes.get(vol_idx) {
+            self.segy_settings_by_file.remove(&v.name);
+        }
+        self.apply_segy_settings_to_volume(vol_idx, SegyReadSettings::default(), false);
+    }
+
     fn switch_to_folder(&mut self, dir: PathBuf) {
         self.nd_filter_vol_idx = None;
         match self.reload_config_checked() {
@@ -1932,9 +2116,13 @@ impl GViewerApp {
         self.watched_sftp_cfg = None;
         self.watched_remote_uri = None;
         self.reset_project_and_workspaces();
+        let fkey = AppConfig::folder_key(&dir);
+        if let Some(fcfg) = self.app_config.folders.get(&fkey) {
+            self.segy_settings_by_file = fcfg.segy_settings_by_file.clone();
+            self.segy_settings_folder_default = fcfg.segy_settings_folder_default;
+        }
         self.watched_folder = Some(dir.clone());
         self.refresh_watched_folder();
-        let fkey = AppConfig::folder_key(&dir);
         let label = dir.display().to_string();
         self.restore_folder_config_by_key(&fkey, &label);
         self.status_msg = format!("Opened folder: {label}");
@@ -2216,6 +2404,7 @@ impl GViewerApp {
         let mut is_open = true;
         egui::Window::new(format!("1D Trace — Win #{win_id}: {vol_name} (Trc {trc_lbl})"))
             .id(egui::Id::new(("trace_1d_win", win_id)))
+            .fade_out(false)
             .open(&mut is_open)
             .default_size([560.0, 420.0])
             .resizable(true)
@@ -4590,24 +4779,31 @@ impl GViewerApp {
         let step = self.remote_palette.step;
         let active_remote = self.current_active_remote_kind();
 
+        // Subtle modal backdrop scrim so the palette pops crisply without background bleed
+        let scrim_painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Middle,
+            egui::Id::new("vscode_remote_scrim"),
+        ));
+        scrim_painter.rect_filled(ctx.screen_rect(), 0.0, Color32::from_black_alpha(45));
+
         let pal_w = (ctx.screen_rect().width() - 32.0).clamp(320.0, 640.0);
-        egui::Window::new("Remote Connections")
-            .id(egui::Id::new("vscode_remote_palette"))
+        egui::Area::new(egui::Id::new("vscode_remote_palette"))
             .order(egui::Order::Foreground)
-            .title_bar(false)
+            .fade_in(false)
             .anchor(egui::Align2::CENTER_TOP, [0.0, 38.0])
-            .default_width(pal_w)
-            .min_width(pal_w)
-            .max_width(pal_w)
-            .resizable(false)
-            .collapsible(false)
-            .frame(
-                egui::Frame::window(&ctx.style())
-                    .fill(pal.sidebar_bg)
-                    .stroke(Stroke::new(1.5_f32, Color32::from_rgb(0, 122, 204)))
-                    .inner_margin(egui::Margin::same(12.0)),
-            )
             .show(ctx, |ui| {
+                egui::Frame::window(&ctx.style())
+                    .fill(Color32::WHITE)
+                    .stroke(Stroke::new(1.5_f32, Color32::from_rgb(0, 122, 204)))
+                    .shadow(egui::epaint::Shadow {
+                        offset: Vec2::new(0.0, 8.0),
+                        blur: 24.0,
+                        spread: 2.0,
+                        color: Color32::from_black_alpha(60),
+                    })
+                    .inner_margin(egui::Margin::same(14.0))
+                    .show(ui, |ui| {
+                        ui.set_width(pal_w - 28.0);
                 // Header bar
                 ui.horizontal(|ui| {
                     if step != RemotePaletteStep::Connect && ui.small_button("< Back").clicked() {
@@ -4771,11 +4967,28 @@ impl GViewerApp {
                                                     .size(10.5)
                                                     .color(Self::protocol_badge_color(prof.kind)),
                                             );
-                                            if ui
-                                                .selectable_label(pi == sel_idx, format!("{}  —  {}", prof.name, prof.folder_uri()))
-                                                .on_hover_text(prof.auth_summary())
-                                                .clicked()
-                                            {
+                                            let row_lbl_w = (pal_w - 285.0).max(120.0);
+                                            let mut clicked_prof = false;
+                                            ui.allocate_ui_with_layout(
+                                                Vec2::new(row_lbl_w, 20.0),
+                                                egui::Layout::left_to_right(egui::Align::Center),
+                                                |ui| {
+                                                    ui.set_clip_rect(ui.max_rect());
+                                                    let full_lbl = format!("{}  —  {}", prof.name, prof.folder_uri());
+                                                    let resp = ui.add(
+                                                        egui::Button::new(
+                                                            RichText::new(&full_lbl).size(11.5),
+                                                        )
+                                                        .selected(pi == sel_idx)
+                                                        .frame(pi == sel_idx)
+                                                        .truncate(),
+                                                    );
+                                                    if resp.on_hover_text(format!("{full_lbl}\n{}", prof.auth_summary())).clicked() {
+                                                        clicked_prof = true;
+                                                    }
+                                                },
+                                            );
+                                            if clicked_prof {
                                                 connect_prof = Some(prof.clone());
                                             }
                                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -5423,6 +5636,7 @@ impl GViewerApp {
                         }
                     });
                 }
+                    });
             });
 
         if reload_ssh_hosts {
@@ -5571,6 +5785,16 @@ impl GViewerApp {
                 AutomationAction::AddWindow(view) => {
                     let render_3d = view.trim().eq_ignore_ascii_case("3d");
                     self.set_active_render_3d(render_3d);
+                    let wid = self.active_win_id;
+                    if !self.volumes.is_empty() {
+                        if let Some(ws) = self.workspaces.get_mut(self.active_workspace) {
+                            if let Some(w) = ws.windows.iter_mut().find(|w| w.id == wid) {
+                                if w.items.is_empty() {
+                                    w.add_volume(0);
+                                }
+                            }
+                        }
+                    }
                 }
                 AutomationAction::SetSliceAxis(ax) => {
                     let axis = match ax.to_ascii_lowercase().as_str() {
@@ -5643,6 +5867,78 @@ impl GViewerApp {
                 }
                 AutomationAction::CloseRemote => {
                     self.close_remote_connection();
+                }
+                AutomationAction::Create4dSeries(name) => {
+                    let _ = self.create_4d_series_from_all_volumes(&name);
+                }
+                AutomationAction::Set4dFrame(index) => {
+                    for w in self.active_windows_mut() {
+                        w.scrubber_4d.frame_idx = index;
+                        w.scrubber_4d.playing = false;
+                        w.cached_slices.clear();
+                        w.state_2d.invalidate_texture();
+                    }
+                }
+                AutomationAction::Set3dCutaway(enabled) => {
+                    let wid = self.active_win_id;
+                    if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
+                        w.state_3d.cutaway_mode = enabled;
+                    }
+                }
+                AutomationAction::Set3dCamera {
+                    yaw_deg,
+                    pitch_deg,
+                    zoom,
+                } => {
+                    let wid = self.active_win_id;
+                    if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
+                        w.state_3d.yaw_deg = yaw_deg;
+                        w.state_3d.pitch_deg = pitch_deg;
+                        w.state_3d.zoom = zoom;
+                    }
+                }
+                AutomationAction::Set3dSlices {
+                    inline,
+                    xline,
+                    time,
+                } => {
+                    let wid = self.active_win_id;
+                    if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
+                        w.inline_idx = inline;
+                        w.xline_idx = xline;
+                        w.time_idx = time;
+                        w.cached_slices.clear();
+                        w.state_2d.invalidate_texture();
+                    }
+                }
+                AutomationAction::SetShowSubpanel(visible) => {
+                    let wid = self.active_win_id;
+                    if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
+                        w.show_subpanel = visible;
+                    }
+                }
+                AutomationAction::SetShowSidebar(visible) => {
+                    self.show_sidebar = visible;
+                }
+                AutomationAction::SetLayoutGrid { rows, cols } => {
+                    let mut next_id = self.next_win_id;
+                    if let Some(ws) = self.workspaces.get_mut(self.active_workspace) {
+                        ws.rows = rows.max(1);
+                        ws.cols = cols.max(1);
+                        ws.ensure_grid(&mut next_id);
+                    }
+                    self.next_win_id = next_id;
+                }
+                AutomationAction::SelectWindow(index) => {
+                    if let Some(w) = self.active_windows().get(index) {
+                        self.active_win_id = w.id;
+                    }
+                }
+                AutomationAction::SetLinked(linked) => {
+                    let wid = self.active_win_id;
+                    if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
+                        w.linked = linked;
+                    }
                 }
                 AutomationAction::SaveScreenshot(path) => {
                     self.screenshot_path = Some(PathBuf::from(path));
@@ -6610,6 +6906,47 @@ impl GViewerApp {
                                                 sym_lbl.on_hover_text(format!("Symlink -> {tgt}"));
                                             }
                                         }
+                                        if let Some((s, endian, _)) = self.volumes[idx].source.segy_read_settings() {
+                                            let custom_map = !s.mapping.is_standard();
+                                            let is_le = endian == Endian::Little;
+                                            if custom_map || is_le {
+                                                let mut badge_parts = Vec::new();
+                                                let mut tip_parts = Vec::new();
+                                                if custom_map {
+                                                    badge_parts.push(format!(
+                                                        "{}/{}",
+                                                        s.mapping.inline.byte_1based,
+                                                        s.mapping.crossline.byte_1based
+                                                    ));
+                                                    tip_parts.push(format!(
+                                                        "Custom header bytes {}/{}",
+                                                        s.mapping.inline.byte_1based,
+                                                        s.mapping.crossline.byte_1based
+                                                    ));
+                                                }
+                                                if is_le {
+                                                    badge_parts.push("LE".to_string());
+                                                    tip_parts.push("Little-endian".to_string());
+                                                }
+                                                ui.label(
+                                                    RichText::new(badge_parts.join("·"))
+                                                        .size(9.5)
+                                                        .color(Color32::from_rgb(0, 82, 164)),
+                                                )
+                                                .on_hover_text(tip_parts.join(" · "));
+                                            } else if self.volumes[idx].geometry_status()
+                                                == GeometryStatus::IrregularUnindexed
+                                            {
+                                                ui.label(
+                                                    RichText::new(egui_phosphor::regular::WARNING)
+                                                        .size(11.0)
+                                                        .color(Color32::from_rgb(190, 110, 0)),
+                                                )
+                                                .on_hover_text(
+                                                    "Geometry not recognized — open Headers / Structure to check header bytes",
+                                                );
+                                            }
+                                        }
                                     });
                                 });
                             }
@@ -6623,6 +6960,7 @@ impl GViewerApp {
         if self.show_diff_window {
             let mut open = self.show_diff_window;
             egui::Window::new("Tools — Difference / Per-Trace Norm")
+                .fade_out(false)
                 .open(&mut open)
                 .resizable(true)
                 .show(ctx, |ui| {
@@ -6710,6 +7048,7 @@ impl GViewerApp {
         if self.show_cache_window {
             let mut open = self.show_cache_window;
             egui::Window::new("Tools — Cache & Storage")
+                .fade_out(false)
                 .open(&mut open)
                 .default_size([520.0, 400.0])
                 .resizable(true)
@@ -6903,6 +7242,7 @@ impl GViewerApp {
                 let title = format!("Header Filters — {}", self.volumes[vi].name);
                 let mut changed = false;
                 egui::Window::new(title)
+                    .fade_out(false)
                     .open(&mut open)
                     .default_size([560.0, 320.0])
                     .resizable(true)
@@ -6934,6 +7274,7 @@ impl GViewerApp {
             };
             egui::Window::new(win_title)
                 .id(egui::Id::new("anim_4d_editor_window"))
+                .fade_out(false)
                 .open(&mut open)
                 .default_size([620.0, 440.0])
                 .min_size([380.0, 260.0])
@@ -7229,6 +7570,7 @@ impl GViewerApp {
         if let Some(warn_text) = self.config_warning.clone() {
             let mut dismiss = false;
             egui::Window::new("Config Integrity Warning")
+                .fade_out(false)
                 .collapsible(false)
                 .resizable(true)
                 .default_width(440.0)
@@ -7263,6 +7605,7 @@ impl GViewerApp {
             let mut do_reset = false;
             let mut cancel = false;
             egui::Window::new("Reset Saved Layout?")
+                .fade_out(false)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
@@ -7289,6 +7632,7 @@ impl GViewerApp {
         // About Simple Seismic Viewer (non-macOS / headless)
         if self.show_about {
             egui::Window::new("About Simple Seismic Viewer")
+                .fade_out(false)
                 .collapsible(false)
                 .resizable(false)
                 .show(ctx, |ui| {
@@ -7461,16 +7805,22 @@ impl GViewerApp {
                             })
                             .or_else(|| if self.volumes.is_empty() { None } else { Some(0) });
                         if let Some(vi) = hdr_vi {
-                            let filter_changed = views::render_headers_view(
+                            let outcome = views::render_headers_view(
                                 ui,
                                 &mut self.volumes[vi],
                                 &mut self.headers_selected_trace,
                                 &mut self.headers_page,
                                 &mut self.headers_cached_trace,
+                                &mut self.segy_editor_state,
                                 &mut self.status_msg,
                             );
-                            if filter_changed {
+                            if outcome.filter_changed {
                                 self.on_volume_filter_changed(vi);
+                            }
+                            if let Some((settings, apply_to_folder)) = outcome.apply_segy_settings {
+                                self.apply_segy_settings_to_volume(vi, settings, apply_to_folder);
+                            } else if outcome.reset_segy_settings {
+                                self.reset_segy_settings_for_volume(vi);
                             }
                         } else {
                             ui.centered_and_justified(|ui| {
@@ -7522,6 +7872,7 @@ impl GViewerApp {
                     WorkspaceMode::Workspace(ws_idx) => {
                         let ws_idx = ws_idx.min(self.workspaces.len() - 1);
                         let mut next_win_id = self.next_win_id;
+                        let mut banner_apply: Option<(usize, SegyReadSettings)> = None;
                         {
                             let ws = &mut self.workspaces[ws_idx];
                             ws.ensure_grid(&mut next_win_id);
@@ -7591,6 +7942,68 @@ impl GViewerApp {
                                 });
                             });
                             ui.advance_cursor_after_rect(top_bar_r);
+
+                            // Auto-detected non-standard SEG-Y geometry banner (one-click apply)
+                            let mut banner_dismiss: Option<u64> = None;
+                            let mut banner_details: Option<usize> = None;
+                            let banner_target = ws
+                                .windows
+                                .iter()
+                                .flat_map(|w| w.items.iter().map(|it| it.vol_idx))
+                                .chain(self.selected_proj_vol.into_iter())
+                                .find_map(|vi| {
+                                    let v = self.volumes.get(vi)?;
+                                    let vid = v.source.id();
+                                    if self.dismissed_detect_banners.contains(&vid) {
+                                        return None;
+                                    }
+                                    let cand = v.source.segy_detected_candidate()?;
+                                    let (cur_s, _, _) = v.source.segy_read_settings()?;
+                                    Some((vi, vid, v.name.clone(), cand, cur_s))
+                                });
+                            if let Some((b_vi, b_vid, b_name, cand, cur_s)) = banner_target {
+                                egui::Frame::none()
+                                    .fill(Color32::from_rgb(235, 244, 255))
+                                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(175, 206, 242)))
+                                    .inner_margin(egui::Margin::symmetric(10.0, 5.0))
+                                    .show(ui, |ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(
+                                                RichText::new(egui_phosphor::regular::INFO)
+                                                    .color(Color32::from_rgb(0, 82, 164)),
+                                            );
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{b_name}: Inline/crossline not found in standard bytes (189/193). Found a 3D grid using bytes {} / {} (est. {} × {}).",
+                                                    cand.inline.byte_1based,
+                                                    cand.crossline.byte_1based,
+                                                    cand.est_nx,
+                                                    cand.est_ny
+                                                ))
+                                                .size(11.5)
+                                                .color(Color32::from_rgb(20, 45, 78)),
+                                            );
+                                            if ui.small_button("Use these").clicked() {
+                                                let mut next_s = cur_s;
+                                                next_s.mapping = cand.apply_to(next_s.mapping);
+                                                banner_apply = Some((b_vi, next_s));
+                                            }
+                                            if ui.small_button("Details...").clicked() {
+                                                banner_details = Some(b_vi);
+                                            }
+                                            if ui.small_button("Keep as is").clicked() {
+                                                banner_dismiss = Some(b_vid);
+                                            }
+                                        });
+                                    });
+                            }
+                            if let Some(b_vid) = banner_dismiss {
+                                self.dismissed_detect_banners.insert(b_vid);
+                            }
+                            if let Some(b_vi) = banner_details {
+                                self.selected_proj_vol = Some(b_vi);
+                                self.mode = WorkspaceMode::Headers;
+                            }
 
                             let col_ws: Vec<f32> = ws.col_weights.iter().map(|&w| (base_col_w * w).max(80.0)).collect();
                             let row_hs: Vec<f32> = ws.row_weights.iter().map(|&h| (base_row_h * h).max(80.0)).collect();
@@ -7739,6 +8152,9 @@ impl GViewerApp {
                                 });
                         }
                         self.next_win_id = next_win_id;
+                        if let Some((b_vi, next_s)) = banner_apply {
+                            self.apply_segy_settings_to_volume(b_vi, next_s, false);
+                        }
                     }
                 }
             });
@@ -7822,6 +8238,7 @@ impl GViewerApp {
         if let Some((wid, item_idx, obj_name)) = self.confirm_remove_win_obj.clone() {
             let mut keep_open = true;
             egui::Window::new("Confirm Remove")
+                .fade_out(false)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
@@ -7924,6 +8341,24 @@ pub fn run_native_app() -> eframe::Result<()> {
                     eprintln!("Failed to export {}: {e}", p.display());
                     std::process::exit(1);
                 }
+            }
+            return Ok(());
+        } else if args[i] == "--export-showcase-3d" && i + 1 < args.len() {
+            if let Err(e) = SeismicVolume::export_showcase_3d_segy(std::path::Path::new(&args[i + 1])) {
+                eprintln!("Failed to export showcase 3D SEG-Y: {e}");
+                std::process::exit(1);
+            }
+            return Ok(());
+        } else if args[i] == "--export-showcase-4d" && i + 1 < args.len() {
+            let out_dir = std::path::Path::new(&args[i + 1]);
+            let count = args
+                .get(i + 2)
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(60)
+                .clamp(2, 120);
+            if let Err(e) = SeismicVolume::export_showcase_4d_series(out_dir, count) {
+                eprintln!("Failed to export showcase 4D series: {e}");
+                std::process::exit(1);
             }
             return Ok(());
         } else if args[i] == "--screenshot" && i + 1 < args.len() {
