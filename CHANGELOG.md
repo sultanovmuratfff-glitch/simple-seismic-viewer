@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Interslavic Cyrillic (`Меджусловјанскы`) & Simplified Chinese (`简体中文`) Localization (UI, README & MkDocs)**:
+  - Added full UI localization (`src/i18n.rs`) supporting **English**, **Interslavic Cyrillic** (`Меджусловјанскы`), and **Simplified Chinese** (`简体中文`) across menus (including native macOS `muda` menu bar), sidebars, viewport controls, 1D trace/spectrum windows, SEG-Y headers/geometry/filters, Remote Command Palette, and Cache & Storage settings.
+  - Embedded SIL OFL `NotoSans-Regular.ttf` (Latin + Extended Cyrillic `ј, љ, њ, є`) and `NotoSansSC-Regular.otf` (Simplified Chinese CJK) into the binary for reliable cross-platform glyph rendering.
+  - Added 1-click language switchers in the bottom status bar, **View → Language**, and **Tools → Cache & Storage...**, persisted in `config_v2.txt` (`LANG|en` / `isv` / `zh-CN`), with locale-aware **Help → Documentation** links.
+  - Added translated READMEs (`README.isv.md`, `README.zh-CN.md`) with cross-language links in `README.md`.
+  - Configured `mkdocs-static-i18n` in `mkdocs.yml` and `docs/overrides/partials/header.html` with a header language switcher and translated all 24 MkDocs documentation pages into Interslavic Cyrillic (`*.cu.md`) and Simplified Chinese (`*.zh.md`).
 - **Smart SEG-Y Reading: Custom Header Byte Mapping, Auto-Detection & Little-Endian Support (Issue #22)**:
   - Automatic Big-endian / Little-endian detection (SEG-Y rev2 marker `0x01020304`/`0x04030201` + binary header, file-size, and first-trace heuristics) with manual `Auto` / `Big-endian` / `Little-endian` override.
   - Full big- and little-endian sample decoding across SEG-Y rev1/rev2 formats: IBM 32-bit float (1), signed/unsigned 8/16/32/64-bit integers (2, 3, 8, 9, 10, 11, 12, 16), and IEEE float32/float64 (5, 6), plus Extended Textual File Headers (bytes 3505–3506).
