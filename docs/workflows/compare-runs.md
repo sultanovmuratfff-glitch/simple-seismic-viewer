@@ -2,6 +2,8 @@
 
 Whether you are comparing **PSTM vs PSDM**, checking **before and after denoising**, or inspecting a **velocity model overlaid on a seismic image**, Simple Seismic Viewer gives you three fast ways to compare datasets: linked side-by-side panes, in-pane layer blending, and on-the-fly Difference / Norm volumes.
 
+![Side-by-side Linked Comparison Workspace](../assets/compare-runs.png)
+
 ## Option 1 — Linked side-by-side view
 
 1. In the top workspace bar, set **`Layout: 1 × 2`**.
