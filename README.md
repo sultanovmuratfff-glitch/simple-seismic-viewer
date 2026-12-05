@@ -1,55 +1,97 @@
-# ViscopuppyViewer
+<p align="center">
+  <img src="assets/logo-badge.png" alt="Simple Seismic Viewer logo" width="88" />
+</p>
 
-A fast, cross-platform 2D/3D/4D SEG-Y seismic data viewer built in Rust with `egui` and `eframe`.
+<h1 align="center">Simple Seismic Viewer</h1>
 
-> Built with **Craft Anything**.
+<p align="center">
+  Open, explore, and compare <strong>2D, 3D, and 4D seismic surveys</strong> in seconds — on your laptop, your HPC cluster, or cloud storage.
+</p>
 
-## Download & Installation
+<p align="center">
+  <a href="http://localhost:3000/murellos/ViscopuppyViewer/releases"><img src="https://img.shields.io/badge/download-Releases-0052a4.svg" alt="Releases" /></a>
+  <a href="docs/index.md"><img src="https://img.shields.io/badge/docs-User%20Guide-0052a4.svg" alt="Documentation" /></a>
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey.svg" alt="Platforms" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License" /></a>
+</p>
 
-Pre-built binaries and installers are published on the repository **Releases** page:
-- **macOS** (`arm64`, `x86_64`, `universal`): `.dmg` disk image or `.tar.gz` bundle (`ViscopuppyViewer.app`)
-- **Linux** (`x86_64`, `aarch64`): release archive
-- **Windows** (`x86_64`): release zip
+<p align="center">
+  <img src="docs/assets/3d-cube.png" alt="Simple Seismic Viewer 3D Seismic Exploration" width="920" />
+</p>
 
-Or build and run directly from source (requires Rust toolchain):
+## Why Simple Seismic Viewer
+
+Checking a seismic cube shouldn't mean:
+
+- **Copying terabytes off the cluster** just to inspect a few inlines or check header geometry.
+- **Fighting laggy VNC / X11 sessions** over a VPN to look at a migration test.
+- **Launching a heavy interpretation suite** (or writing a one-off Python script) just to compare two processing runs.
+
+Simple Seismic Viewer is a single lightweight desktop app that opens 100 GB+ surveys instantly — reading only the slices you are looking at, without modifying your original files.
+
+## Highlights
+
+- **Open massive surveys immediately:** Browse **SEG-Y**, **Zarr**, and **MDIO** folders right away. Automatic Big/Little-endian detection and one-click geometry byte auto-detection handle non-standard SEG-Y deliveries cleanly.
+- **Work directly on HPC clusters & cloud storage:** Connect over **SSH** (using your normal `~/.ssh/config`, bastion hosts, and 2FA) or open **Amazon S3**, **Yandex Cloud**, **Google Cloud Storage**, and **HTTPS** buckets with OS Keychain credential storage.
+
+<p align="center">
+  <img src="docs/assets/remote-palette.png" alt="Remote Connections Hub" width="880" />
+</p>
+
+- **Compare two processing runs:** Link side-by-side viewports, blend layers with a draggable **Swipe Curtain**, **Wiggle over Color**, **Alpha**, or **Checkerboard**, or compute instant **Difference (`A − B`)** and **Norm** volumes on the fly.
+
+<p align="center">
+  <img src="docs/assets/compare-runs.png" alt="Side-by-side Linked Comparison Workspace" width="880" />
+</p>
+
+- **Watch 4D evolution & live cluster jobs:** Turn a sequence of 3D cubes (FWI velocity updates, RTM iterations, or 4D vintages) into a smooth **4D Animation** with a locked color scale and **Live** folder watching.
+
+<p align="center">
+  <img src="docs/assets/4d-animation.gif" alt="60-Iteration 4D Seismic Animation in 3D Cutaway View" width="880" />
+</p>
+
+- **Fast seismic QC & header inspection:** Click any trace for its **1D waveform**, **FFT spectrum**, **AGC**, and **Ormsby bandpass** filter; measure distances and travel times with the **Ruler**; inspect EBCDIC/Binary/Trace headers and tune **Geometry & Byte Order** with a live preview.
+
+<p align="center">
+  <img src="docs/assets/headers-structure.png" alt="Headers and Geometry Inspector" width="880" />
+</p>
+
+- **15 persistent workspaces per folder:** Organize custom `N × M` grids saved automatically for every local or remote project folder.
+
+## Try it in 5 minutes
+
+1. **Download** the package for **macOS** (`.dmg`), **Windows** (`.zip`), or **Linux** (`.tar.gz`) from [Releases](http://localhost:3000/murellos/ViscopuppyViewer/releases) — see [Install](docs/get-started/install.md).
+2. **Open a project folder:** Press `Cmd+O` / `Ctrl+O` for a local folder, `Cmd+Shift+O` / `Ctrl+Shift+O` for an SSH cluster or cloud bucket, or drag a folder onto the window.
+3. **Drag a survey into a viewport** and step through Inlines, Crosslines, Time Slices, or switch to **3D**.
+
+Follow the step-by-step [Your first survey in 5 minutes](docs/get-started/first-survey.md) walkthrough.
+
+## Works with
+
+- **Seismic formats:** SEG-Y (Big & Little-endian, custom header bytes), Zarr, and MDIO — [details](docs/reference/formats-segy.md)
+- **Local & shared storage:** laptop drives, external SSDs, Lustre / NFS
+- **Remote clusters:** direct SSH / SFTP — [guide](docs/workflows/hpc-cluster.md)
+- **Cloud storage:** Amazon S3, Yandex Cloud, Google Cloud Storage, HTTPS — [guide](docs/workflows/cloud-storage.md)
+
+## Documentation
+
+- [Get started](docs/get-started/install.md) — Install, 5-minute walkthrough, and interface tour
+- [Workflows](docs/workflows/segy-geometry.md) — Fixing SEG-Y header bytes, HPC SSH, Cloud, Compare runs, 4D Live, Trace QC
+- [Reference](docs/reference/formats-segy.md) — Formats, SEG-Y bytes, Settings, Keyboard & trackpad shortcuts, Glossary
+- [Help](docs/help/troubleshooting.md) — Troubleshooting & FAQ, Privacy & data security
+
+Preview the full documentation site locally on port `4400`:
 
 ```bash
-cargo run --release
+make docs-serve
+# or: ./scripts/serve-docs.sh
 ```
 
-## Features
+## For developers
 
-- **2D & 3D SEG-Y Visualization**: Interactive **Inline**, **Crossline**, **Z Slice**, and arbitrary cut planes in 2D sections and rotatable 3D cubes (`3D` toggle per window).
-- **Per-Object Display Controls**: Independently toggle `Color`, `Wiggle`, `Rev` (reversed polarity), `Gain`, `AGC`, and select among 9 colormaps (`Red-White-Blue`, `Blue-White-Red`, `Grayscale`, `Seismic Classic`, `Turbo`, `Jet`, `Viridis`, `Inferno`, `Plasma`) per layer in `Window Objects`.
-- **Percentile Auto-Clip & Physical Colorbar**: Configure continuous `Sym %`, `Asym %`, or `Manual` `[min, max]` clipping ranges per object to handle strong amplitudes or FWI/RTM gradients cleanly.
-- **Multi-Layer 2D Blending**: Overlay two layers (`A` and `B`) in the same viewport using `Alpha`, `Wiggle over Color`, draggable `Swipe Curtain`, `Checkerboard`, or `Interleaved` trace blocks.
-- **1:1 True Aspect Ratio & Operations Bar**: Lock 1:1 geometry in both 2D and 3D views, toggle Colorbar, Z-Lines, and Header Plots directly from each window's header bar.
-- **4D Animation Builder & Live Watch (`Tools → 4D Animation...`)**: Assemble custom 4D animations from any open 2D/3D SEG-Y files in arbitrary order, scrub frames, control `FPS`/`Loop`, lock clip across frames (`Clip Locked`), and monitor watched folders (`Live`).
-- **Difference & Per-Trace Norm (`Tools → Difference / Norm...`)**: Create temporary `Raw (A - B)`, `Abs |A - B|`, `Trace L1`, `Trace L2`, and `Per-Trace RMS` volumes from loaded objects.
-- **15 Per-Folder Workspaces**: Unlimited resizable `N×M` multi-window grid with linked viewport synchronization (`Link`), per-folder persistent layouts, and strict configuration integrity checking.
-- **1D Trace & Header Inspector**: Click any 2D trace to inspect its 1D waveform, RMS AGC, bandpass filter, and FFT amplitude/phase spectrum; browse EBCDIC, Binary, and per-trace SEG-Y headers in the `Headers` tab.
+Built in Rust (`eframe` / `egui`, `tokio`, `zarrs`, `object_store`, `openssh-sftp-client`). See [Architecture](docs/developers/architecture.md), [Build from source](docs/developers/build-from-source.md), and [Contributing](CONTRIBUTING.md).
 
-## How to Use
+## Data credits & License
 
-1. **Open Data**:
-   - Drag and drop `.sgy`/`.segy` files from your file manager directly into any viewport window, use **File → Open SEG-Y...** (`Cmd+O`), or open a project directory via **File → Open Folder...**.
-   - Switching folders automatically clears previous objects and loads that folder's saved 15 workspaces.
-2. **Arrange Workspaces**:
-   - Select Workspace `1..15` on the left icon rail.
-   - Set the `Layout: N × M` grid, drag pane borders or corner grips to resize windows freely, and drag objects from `Project Objects` onto any window.
-3. **Inspect & Blend**:
-   - In a window's `Window Objects` subpanel, toggle `Color`/`Wiggle`/`Rev`, pick a colormap, adjust `Sym %` / `Asym %` / `Manual` clip, and choose a `Layer Blend` mode when viewing multiple visible layers.
-   - Use **Link** in multiple windows to synchronize pan, zoom, slice position, 3D camera, and 4D frame index.
-4. **Create a 4D Animation**:
-   - Open **Tools → 4D Animation...**, pick files from `Open Files` (`+`, `Add All`, or `Add Sorted (A-Z)`), arrange frame order (`↑`/`↓`), name the animation, and click **Create 4D Animation**.
-   - Play, pause, or scrub frames using the bottom bar; enable **Live** to follow new/updated SEG-Y files in an opened folder.
-5. **Shortcuts & Trackpad Gestures**:
-   - `Two-finger drag / scroll`: Orbit 3D Cube or Pan 2D Section
-   - `Two-finger pinch`: Smooth Zoom
-   - `Shift + two-finger scroll`: Move Arbitrary Cut Plane
-   - `Click trace in 2D`: Open 1D waveform + FFT window
-   - `Cmd+O`: Open SEG-Y | `Cmd+E`: Export PNG | `Cmd+\` or `Shift+F11`: Toggle Project Objects
-
-## License
-
-Licensed under the [MIT License](LICENSE).
+- Open seismic datasets referenced in tutorials and showcases: **Netherlands Offshore F3 Block** (dGB Earth Sciences / NLOG, CC BY-SA) and **Volve** (Equinor and former Volve license partners, Equinor Open Data Licence).
+- Simple Seismic Viewer is licensed under the [MIT License](LICENSE).

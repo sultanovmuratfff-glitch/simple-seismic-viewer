@@ -6,26 +6,56 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time to report a bug!
+        Thanks for reporting an issue! Including your dataset format and storage type helps us reproduce it quickly.
   - type: textarea
     id: description
     attributes:
       label: Describe the bug
-      description: A clear and concise description of what went wrong.
+      description: What happened vs. what you expected to happen?
     validations:
       required: true
+  - type: dropdown
+    id: format
+    attributes:
+      label: Dataset format
+      options:
+        - SEG-Y (.sgy / .segy)
+        - Zarr (v2 / v3)
+        - MDIO (v0 / v1)
+        - 4D Animation / Derived Volume
+        - Not dataset-specific
+    validations:
+      required: true
+  - type: dropdown
+    id: storage
+    attributes:
+      label: Where does the data live?
+      options:
+        - Local SSD / HDD
+        - Shared cluster filesystem (Lustre / NFS)
+        - Remote HPC over SSH / SFTP
+        - Amazon S3 / Yandex Cloud / MinIO
+        - Google Cloud Storage (GCS)
+        - HTTP / HTTPS
+    validations:
+      required: true
+  - type: input
+    id: size
+    attributes:
+      label: Approximate dataset size & dimensions
+      placeholder: e.g. 12 GB, 3D (650 x 950 x 1500), Little-endian, IL/XL in bytes 9/21
   - type: textarea
     id: reproduce
     attributes:
       label: Steps to reproduce
-      description: Steps to reproduce the behavior (including sample SEG-Y format details if relevant).
+      description: Step-by-step instructions. For SEG-Y geometry issues, a screenshot of Headers / Structure (Binary Header + Geometry & Byte Order) is very helpful.
     validations:
       required: true
   - type: input
     id: version
     attributes:
-      label: Version
-      placeholder: e.g. 0.1.0
+      label: App version
+      placeholder: e.g. 0.2.0
     validations:
       required: true
   - type: dropdown
