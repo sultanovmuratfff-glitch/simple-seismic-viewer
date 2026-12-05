@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::cube3d::Cube3DState;
 use crate::dsp::{BlendMode, ClipMode, Colormap};
-use crate::segy::SliceAxis;
+use crate::segy::{ByteLoc, EndianChoice, HeaderInt, SegyHeaderMapping, SegyReadSettings, SliceAxis};
 
 const CONFIG_VERSION: &str = "VISCOPUPPY_CONFIG_V2";
 
@@ -79,6 +79,21 @@ pub struct FolderConfig {
     pub active_workspace: usize,
     pub series_4d: Vec<SavedSeries4D>,
     pub workspaces: Vec<SavedWorkspace>,
+    pub segy_settings_by_file: HashMap<String, SegyReadSettings>,
+    pub segy_settings_folder_default: Option<SegyReadSettings>,
+}
+
+impl FolderConfig {
+    /// Resolve effective SEG-Y read settings with priority: file -> folder -> auto default.
+    pub fn effective_segy_settings(&self, file_name: &str) -> SegyReadSettings {
+        if let Some(&s) = self.segy_settings_by_file.get(file_name) {
+            return s;
+        }
+        if let Some(s) = self.segy_settings_folder_default {
+            return s;
+        }
+        SegyReadSettings::default()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -262,6 +277,100 @@ fn u8_to_blend_mode(v: u8) -> BlendMode {
     }
 }
 
+fn endian_choice_to_u8(e: EndianChoice) -> u8 {
+    match e {
+        EndianChoice::Auto => 0,
+        EndianChoice::Big => 1,
+        EndianChoice::Little => 2,
+    }
+}
+
+fn u8_to_endian_choice(v: u8, line_no: usize) -> Result<EndianChoice, String> {
+    match v {
+        0 => Ok(EndianChoice::Auto),
+        1 => Ok(EndianChoice::Big),
+        2 => Ok(EndianChoice::Little),
+        _ => Err(format!("Line {line_no}: invalid endian choice {v}")),
+    }
+}
+
+fn header_int_to_u8(k: HeaderInt) -> u8 {
+    match k {
+        HeaderInt::I32 => 0,
+        HeaderInt::I16 => 1,
+    }
+}
+
+fn u8_to_header_int(v: u8, line_no: usize) -> Result<HeaderInt, String> {
+    match v {
+        0 => Ok(HeaderInt::I32),
+        1 => Ok(HeaderInt::I16),
+        _ => Err(format!("Line {line_no}: invalid header int kind {v}")),
+    }
+}
+
+fn format_segy_settings_fields(s: &SegyReadSettings) -> String {
+    let m = &s.mapping;
+    format!(
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        endian_choice_to_u8(s.endian),
+        m.inline.byte_1based,
+        header_int_to_u8(m.inline.kind),
+        m.crossline.byte_1based,
+        header_int_to_u8(m.crossline.kind),
+        m.cdp_x.byte_1based,
+        header_int_to_u8(m.cdp_x.kind),
+        m.cdp_y.byte_1based,
+        header_int_to_u8(m.cdp_y.kind),
+        m.coord_scalar.byte_1based,
+        header_int_to_u8(m.coord_scalar.kind),
+    )
+}
+
+fn parse_segy_settings_fields(parts: &[&str], line_no: usize) -> Result<SegyReadSettings, String> {
+    if parts.len() != 11 {
+        return Err(format!("Line {line_no}: expected 11 SEG-Y setting fields"));
+    }
+    let parse_u8 = |idx: usize| -> Result<u8, String> {
+        parts[idx]
+            .parse::<u8>()
+            .map_err(|_| format!("Line {line_no}: invalid u8 '{}'", parts[idx]))
+    };
+    let parse_u16 = |idx: usize| -> Result<u16, String> {
+        parts[idx]
+            .parse::<u16>()
+            .map_err(|_| format!("Line {line_no}: invalid u16 '{}'", parts[idx]))
+    };
+    let endian = u8_to_endian_choice(parse_u8(0)?, line_no)?;
+    let mapping = SegyHeaderMapping {
+        inline: ByteLoc {
+            byte_1based: parse_u16(1)?,
+            kind: u8_to_header_int(parse_u8(2)?, line_no)?,
+        },
+        crossline: ByteLoc {
+            byte_1based: parse_u16(3)?,
+            kind: u8_to_header_int(parse_u8(4)?, line_no)?,
+        },
+        cdp_x: ByteLoc {
+            byte_1based: parse_u16(5)?,
+            kind: u8_to_header_int(parse_u8(6)?, line_no)?,
+        },
+        cdp_y: ByteLoc {
+            byte_1based: parse_u16(7)?,
+            kind: u8_to_header_int(parse_u8(8)?, line_no)?,
+        },
+        coord_scalar: ByteLoc {
+            byte_1based: parse_u16(9)?,
+            kind: u8_to_header_int(parse_u8(10)?, line_no)?,
+        },
+    };
+    let settings = SegyReadSettings { mapping, endian };
+    settings
+        .validate()
+        .map_err(|e| format!("Line {line_no}: {e}"))?;
+    Ok(settings)
+}
+
 fn join_floats(vals: &[f32]) -> String {
     vals.iter().map(|v| format!("{v:.4}")).collect::<Vec<_>>().join(",")
 }
@@ -439,6 +548,24 @@ impl AppConfig {
         for fkey in folder_keys {
             let fcfg = &self.folders[fkey];
             out.push_str(&format!("FOLDER|{}|{}\n", escape_field(fkey), fcfg.active_workspace));
+            if let Some(ref fdef) = fcfg.segy_settings_folder_default {
+                if !fdef.is_default() {
+                    out.push_str(&format!(
+                        "SEGY_FOLDER_DEFAULT|{}\n",
+                        format_segy_settings_fields(fdef)
+                    ));
+                }
+            }
+            let mut segy_files: Vec<&String> = fcfg.segy_settings_by_file.keys().collect();
+            segy_files.sort();
+            for fname in segy_files {
+                let s = &fcfg.segy_settings_by_file[fname];
+                out.push_str(&format!(
+                    "SEGY_FILE|{}|{}\n",
+                    escape_field(fname),
+                    format_segy_settings_fields(s)
+                ));
+            }
             for s in &fcfg.series_4d {
                 let mut row = format!("ANIM4D|{}|{}", escape_field(&s.name), s.frame_names.len());
                 for fnm in &s.frame_names {
@@ -605,11 +732,45 @@ impl AppConfig {
                             active_workspace: active_ws,
                             series_4d: Vec::new(),
                             workspaces: Vec::new(),
+                            segy_settings_by_file: HashMap::new(),
+                            segy_settings_folder_default: None,
                         },
                     );
                     cur_folder = Some(fkey);
                     cur_ws = None;
                     cur_win = None;
+                }
+                "SEGY_FOLDER_DEFAULT" => {
+                    if parts.len() != 12 {
+                        return Err(format!("Line {line_no}: invalid SEGY_FOLDER_DEFAULT record"));
+                    }
+                    let fk = cur_folder
+                        .as_ref()
+                        .ok_or_else(|| format!("Line {line_no}: SEGY_FOLDER_DEFAULT appears outside FOLDER"))?;
+                    let fcfg = cfg
+                        .folders
+                        .get_mut(fk)
+                        .ok_or_else(|| format!("Line {line_no}: missing parent FOLDER"))?;
+                    let settings = parse_segy_settings_fields(&parts[1..], line_no)?;
+                    fcfg.segy_settings_folder_default = Some(settings);
+                }
+                "SEGY_FILE" => {
+                    if parts.len() != 13 {
+                        return Err(format!("Line {line_no}: invalid SEGY_FILE record"));
+                    }
+                    let fk = cur_folder
+                        .as_ref()
+                        .ok_or_else(|| format!("Line {line_no}: SEGY_FILE appears outside FOLDER"))?;
+                    let fcfg = cfg
+                        .folders
+                        .get_mut(fk)
+                        .ok_or_else(|| format!("Line {line_no}: missing parent FOLDER"))?;
+                    let fname = unescape_field(parts[1]);
+                    if fname.is_empty() {
+                        return Err(format!("Line {line_no}: SEGY_FILE has empty file name"));
+                    }
+                    let settings = parse_segy_settings_fields(&parts[2..], line_no)?;
+                    fcfg.segy_settings_by_file.insert(fname, settings);
                 }
                 "ANIM4D" => {
                     if parts.len() < 3 {
@@ -979,6 +1140,8 @@ mod tests {
             FolderConfig {
                 active_workspace: 0,
                 series_4d: Vec::new(),
+                segy_settings_by_file: HashMap::new(),
+                segy_settings_folder_default: None,
                 workspaces: vec![SavedWorkspace {
                     rows: 1,
                     cols: 2,
@@ -1062,6 +1225,8 @@ OBJ|legacy_data.sgy|1|1.0000|0|-1.0000|1.0000|0|200.00
             FolderConfig {
                 active_workspace: 0,
                 series_4d: Vec::new(),
+                segy_settings_by_file: HashMap::new(),
+                segy_settings_folder_default: None,
                 workspaces: vec![SavedWorkspace {
                     rows: 1,
                     cols: 2,
@@ -1110,6 +1275,8 @@ OBJ|legacy_data.sgy|1|1.0000|0|-1.0000|1.0000|0|200.00
             "/tmp/anim_proj".to_string(),
             FolderConfig {
                 active_workspace: 0,
+                segy_settings_by_file: HashMap::new(),
+                segy_settings_folder_default: None,
                 series_4d: vec![SavedSeries4D {
                     name: "MyFwiRun".to_string(),
                     frame_names: vec![
@@ -1249,6 +1416,8 @@ OBJ|a.sgy|1|1.0000|0|-1.0000|1.0000|0|200.00
             FolderConfig {
                 active_workspace: 7,
                 series_4d: Vec::new(),
+                segy_settings_by_file: HashMap::new(),
+                segy_settings_folder_default: None,
                 workspaces,
             },
         );
@@ -1284,5 +1453,53 @@ OBJ|a.sgy|1|1.0000|0|-1.0000|1.0000|0|200.00
         assert_eq!(fs::read_to_string(&target).unwrap(), "new-content");
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn roundtrip_segy_read_settings_and_priority() {
+        let mut cfg = AppConfig::default();
+        let folder_default = SegyReadSettings {
+            mapping: SegyHeaderMapping {
+                inline: ByteLoc::i32_at(9),
+                crossline: ByteLoc::i32_at(21),
+                ..SegyHeaderMapping::STANDARD
+            },
+            endian: EndianChoice::Little,
+        };
+        let file_override = SegyReadSettings {
+            mapping: SegyHeaderMapping {
+                inline: ByteLoc::i16_at(17),
+                crossline: ByteLoc::i16_at(13),
+                ..SegyHeaderMapping::STANDARD
+            },
+            endian: EndianChoice::Big,
+        };
+        let mut by_file = HashMap::new();
+        by_file.insert("special.sgy".to_string(), file_override);
+
+        let fkey = "/data/survey".to_string();
+        cfg.folders.insert(
+            fkey.clone(),
+            FolderConfig {
+                active_workspace: 0,
+                series_4d: Vec::new(),
+                segy_settings_by_file: by_file,
+                segy_settings_folder_default: Some(folder_default),
+                workspaces: vec![SavedWorkspace {
+                    rows: 1,
+                    cols: 1,
+                    col_weights: vec![1.0],
+                    row_weights: vec![1.0],
+                    windows: vec![sample_window(Vec::new())],
+                }],
+            },
+        );
+
+        let text = cfg.serialize_to_string();
+        let parsed = AppConfig::parse_strict(&text).unwrap();
+        let fc = parsed.folders.get(&fkey).unwrap();
+        assert_eq!(fc.segy_settings_folder_default, Some(folder_default));
+        assert_eq!(fc.effective_segy_settings("special.sgy"), file_override);
+        assert_eq!(fc.effective_segy_settings("other.sgy"), folder_default);
     }
 }
