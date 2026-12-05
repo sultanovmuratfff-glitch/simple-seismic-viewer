@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Smart SEG-Y Reading: Custom Header Byte Mapping, Auto-Detection & Little-Endian Support (Issue #22)**:
+  - Automatic Big-endian / Little-endian detection (SEG-Y rev2 marker `0x01020304`/`0x04030201` + binary header, file-size, and first-trace heuristics) with manual `Auto` / `Big-endian` / `Little-endian` override.
+  - Full big- and little-endian sample decoding across SEG-Y rev1/rev2 formats: IBM 32-bit float (1), signed/unsigned 8/16/32/64-bit integers (2, 3, 8, 9, 10, 11, 12, 16), and IEEE float32/float64 (5, 6), plus Extended Textual File Headers (bytes 3505–3506).
+  - Configurable 1-based header byte locations (`int32` / `int16`) for Inline, Crossline, CDP X, CDP Y, and Coordinate Scalar, with isolated `.idx` cache keys per mapping/endianness (existing standard BE `.idx` caches remain valid).
+  - Automatic geometry byte detection with a one-click banner (**Use these** / **Details...** / **Keep as is**) when standard bytes `189 / 193` do not yield a 3D grid, plus a **Geometry & Byte Order** panel in *Headers / Structure* with live trace preview and `Standard (189 / 193)` reset.
+  - Per-file and per-folder SEG-Y read settings persisted in `config_v2.txt` (priority: file → folder → auto) with compact `LE` / custom-byte badges in *Project Objects*.
 - **Out-of-Core Core Engine, Local mmap/pread, LRU Cache & Lazy Derived Volumes (Issue #7)**:
   - Unified `ByteStore` (`LocalMmapStore` + Lustre/NFS-friendly coalesced `LocalPreadStore`) and `VolumeSource` engine with non-blocking `tokio` `SliceScheduler` and per-slot request cancellation.
   - Two-tier `CacheManager`: byte-budgeted RAM LRU cache for decoded slices and Disk LRU cache (`~/.cache/viscopuppy`) for `.idx` geometry indices and chunks, configurable via **Tools → Cache & Storage...** and the clickable bottom status bar cache indicator.
