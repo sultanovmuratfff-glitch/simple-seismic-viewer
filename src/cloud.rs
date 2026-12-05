@@ -42,11 +42,11 @@ impl RemoteFormatHint {
     ];
 
     pub fn label(self) -> &'static str {
-        match self {
+        crate::i18n::tr(match self {
             RemoteFormatHint::Auto => "Auto",
             RemoteFormatHint::Segy => "SEG-Y",
             RemoteFormatHint::ZarrMdio => "Zarr / MDIO",
-        }
+        })
     }
 }
 

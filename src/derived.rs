@@ -27,13 +27,13 @@ impl DiffMetric {
     ];
 
     pub fn label(self) -> &'static str {
-        match self {
+        crate::i18n::tr(match self {
             DiffMetric::Raw => "Raw (A - B)",
             DiffMetric::Abs => "Abs |A - B|",
             DiffMetric::TraceL1 => "Per-Trace L1",
             DiffMetric::TraceL2 => "Per-Trace L2",
             DiffMetric::TraceRms => "Per-Trace RMS",
-        }
+        })
     }
 }
 

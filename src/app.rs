@@ -10,6 +10,7 @@ use crate::config::{
 use crate::cube3d::{render_cube_3d, Cube3DSlices, Cube3DState};
 use crate::derived::{DiffMetric, LazyDerivedSource};
 use crate::dsp::{apply_bandpass, apply_rms_agc, compute_trace_fft, BlendMode, ClipMode, Colormap};
+use crate::i18n::{self, tr, Language};
 use eframe::egui::{self, Color32, FontId, Key, Pos2, Rect, RichText, Stroke, Vec2};
 use futures::stream::{self, StreamExt};
 use crate::profiles::{
@@ -126,6 +127,9 @@ struct MacMenuBar {
     op_cube_box_id: muda::MenuId,
     op_cutaway_id: muda::MenuId,
     op_cut_plane_id: muda::MenuId,
+    lang_en_id: muda::MenuId,
+    lang_isv_id: muda::MenuId,
+    lang_zh_id: muda::MenuId,
     diff_id: muda::MenuId,
     anim_4d_id: muda::MenuId,
     cache_id: muda::MenuId,
@@ -138,55 +142,61 @@ impl MacMenuBar {
         use muda::accelerator::{Accelerator, Code, Modifiers};
         let menu = muda::Menu::new();
 
-        let app_menu = muda::Submenu::new("Simple Seismic Viewer", true);
+        let app_menu = muda::Submenu::new(tr("Simple Seismic Viewer"), true);
         let _ = app_menu.append(&muda::PredefinedMenuItem::about(
-            Some("About Simple Seismic Viewer"),
+            Some(tr("About Simple Seismic Viewer")),
             None,
         ));
         let _ = app_menu.append(&muda::PredefinedMenuItem::separator());
         let _ = app_menu.append(&muda::PredefinedMenuItem::quit(Some(
-            "Quit Simple Seismic Viewer",
+            tr("Quit Simple Seismic Viewer"),
         )));
 
-        let file_menu = muda::Submenu::new("File", true);
+        let file_menu = muda::Submenu::new(tr("File"), true);
         let open_folder_item = muda::MenuItem::new(
-            "Open Local Folder...",
+            tr("Open Local Folder..."),
             true,
             Some(Accelerator::new(Some(Modifiers::SUPER), Code::KeyO)),
         );
         let connect_remote_item = muda::MenuItem::new(
-            "Connect to Remote...",
+            tr("Connect to Remote..."),
             true,
             Some(Accelerator::new(Some(Modifiers::SUPER | Modifiers::SHIFT), Code::KeyO)),
         );
-        let close_remote_item = muda::MenuItem::new("Close Remote Connection", true, None);
+        let close_remote_item = muda::MenuItem::new(tr("Close Remote Connection"), true, None);
         let _ = file_menu.append_items(&[
             &open_folder_item,
             &connect_remote_item,
             &close_remote_item,
         ]);
 
-        let view_menu = muda::Submenu::new("View", true);
-        let reset_config_item = muda::MenuItem::new("Reset Saved Settings...", true, None);
+        let view_menu = muda::Submenu::new(tr("View"), true);
+        let reset_config_item = muda::MenuItem::new(tr("Reset Saved Settings..."), true, None);
 
-        let ops_sub = muda::Submenu::new("Operations", true);
-        let cmap_rwb = muda::MenuItem::new("Colormap: Red-White-Blue", true, None);
-        let cmap_bwr = muda::MenuItem::new("Colormap: Blue-White-Red", true, None);
-        let cmap_gray = muda::MenuItem::new("Colormap: Grayscale", true, None);
-        let cmap_classic = muda::MenuItem::new("Colormap: Seismic Classic", true, None);
-        let cmap_turbo = muda::MenuItem::new("Colormap: Turbo", true, None);
-        let cmap_jet = muda::MenuItem::new("Colormap: Jet", true, None);
-        let cmap_viridis = muda::MenuItem::new("Colormap: Viridis", true, None);
-        let cmap_inferno = muda::MenuItem::new("Colormap: Inferno", true, None);
-        let cmap_plasma = muda::MenuItem::new("Colormap: Plasma", true, None);
-        let op_hdr = muda::MenuItem::new("Toggle Header Plot", true, None);
-        let op_wiggle = muda::MenuItem::new("Toggle Wiggle (W)", true, None);
-        let op_color = muda::MenuItem::new("Toggle Color", true, None);
-        let op_timelines = muda::MenuItem::new("Toggle Z-Lines", true, None);
-        let op_polarity = muda::MenuItem::new("Toggle Reversed Polarity", true, None);
-        let op_cube_box = muda::MenuItem::new("Toggle 3D Cube Box", true, None);
-        let op_cutaway = muda::MenuItem::new("Toggle 3D Cutaway", true, None);
-        let op_cut_plane = muda::MenuItem::new("Toggle 3D Cut Plane", true, None);
+        let lang_sub = muda::Submenu::new(tr("Language"), true);
+        let lang_en = muda::MenuItem::new(Language::En.native_name(), true, None);
+        let lang_isv = muda::MenuItem::new(Language::Isv.native_name(), true, None);
+        let lang_zh = muda::MenuItem::new(Language::ZhCn.native_name(), true, None);
+        let _ = lang_sub.append_items(&[&lang_en, &lang_isv, &lang_zh]);
+
+        let ops_sub = muda::Submenu::new(tr("Operations"), true);
+        let cmap_rwb = muda::MenuItem::new(tr("Colormap: Red-White-Blue"), true, None);
+        let cmap_bwr = muda::MenuItem::new(tr("Colormap: Blue-White-Red"), true, None);
+        let cmap_gray = muda::MenuItem::new(tr("Colormap: Grayscale"), true, None);
+        let cmap_classic = muda::MenuItem::new(tr("Colormap: Seismic Classic"), true, None);
+        let cmap_turbo = muda::MenuItem::new(tr("Colormap: Turbo"), true, None);
+        let cmap_jet = muda::MenuItem::new(tr("Colormap: Jet"), true, None);
+        let cmap_viridis = muda::MenuItem::new(tr("Colormap: Viridis"), true, None);
+        let cmap_inferno = muda::MenuItem::new(tr("Colormap: Inferno"), true, None);
+        let cmap_plasma = muda::MenuItem::new(tr("Colormap: Plasma"), true, None);
+        let op_hdr = muda::MenuItem::new(tr("Toggle Header Plot"), true, None);
+        let op_wiggle = muda::MenuItem::new(tr("Toggle Wiggle (W)"), true, None);
+        let op_color = muda::MenuItem::new(tr("Toggle Color"), true, None);
+        let op_timelines = muda::MenuItem::new(tr("Toggle Z-Lines"), true, None);
+        let op_polarity = muda::MenuItem::new(tr("Toggle Reversed Polarity"), true, None);
+        let op_cube_box = muda::MenuItem::new(tr("Toggle 3D Cube Box"), true, None);
+        let op_cutaway = muda::MenuItem::new(tr("Toggle 3D Cutaway"), true, None);
+        let op_cut_plane = muda::MenuItem::new(tr("Toggle 3D Cut Plane"), true, None);
         let _ = ops_sub.append_items(&[
             &cmap_rwb,
             &cmap_bwr,
@@ -208,12 +218,17 @@ impl MacMenuBar {
             &op_cutaway,
             &op_cut_plane,
         ]);
-        let _ = view_menu.append_items(&[&ops_sub, &muda::PredefinedMenuItem::separator(), &reset_config_item]);
+        let _ = view_menu.append_items(&[
+            &ops_sub,
+            &lang_sub,
+            &muda::PredefinedMenuItem::separator(),
+            &reset_config_item,
+        ]);
 
-        let tools_menu = muda::Submenu::new("Tools", true);
-        let anim_4d_item = muda::MenuItem::new("4D Animation...", true, None);
-        let diff_item = muda::MenuItem::new("Difference / Norm...", true, None);
-        let cache_item = muda::MenuItem::new("Cache & Storage...", true, None);
+        let tools_menu = muda::Submenu::new(tr("Tools"), true);
+        let anim_4d_item = muda::MenuItem::new(tr("4D Animation..."), true, None);
+        let diff_item = muda::MenuItem::new(tr("Difference / Norm..."), true, None);
+        let cache_item = muda::MenuItem::new(tr("Cache & Storage..."), true, None);
         let _ = tools_menu.append_items(&[
             &anim_4d_item,
             &diff_item,
@@ -221,8 +236,8 @@ impl MacMenuBar {
             &cache_item,
         ]);
 
-        let help_menu = muda::Submenu::new("Help", true);
-        let help_item = muda::MenuItem::new("Documentation", true, None);
+        let help_menu = muda::Submenu::new(tr("Help"), true);
+        let help_item = muda::MenuItem::new(tr("Documentation"), true, None);
         let _ = help_menu.append_items(&[&help_item]);
 
         let _ = menu.append_items(&[&app_menu, &file_menu, &view_menu, &tools_menu, &help_menu]);
@@ -251,6 +266,9 @@ impl MacMenuBar {
             op_cube_box_id: op_cube_box.id().clone(),
             op_cutaway_id: op_cutaway.id().clone(),
             op_cut_plane_id: op_cut_plane.id().clone(),
+            lang_en_id: lang_en.id().clone(),
+            lang_isv_id: lang_isv.id().clone(),
+            lang_zh_id: lang_zh.id().clone(),
             diff_id: diff_item.id().clone(),
             anim_4d_id: anim_4d_item.id().clone(),
             cache_id: cache_item.id().clone(),
@@ -583,6 +601,7 @@ pub struct GViewerApp {
     active_workspace: usize,
     workspaces: Vec<WorkspaceTab>,
     app_config: AppConfig,
+    language: Language,
     last_config_save: std::time::Instant,
     show_sidebar: bool,
     sidebar_width: f32,
@@ -669,6 +688,26 @@ impl GViewerApp {
     fn apply_theme(ctx: &egui::Context) {
         let mut fonts = egui::FontDefinitions::default();
         egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+        fonts.font_data.insert(
+            "noto_sans".to_owned(),
+            Arc::new(egui::FontData::from_static(include_bytes!(
+                "../assets/fonts/NotoSans-Regular.ttf"
+            ))),
+        );
+        fonts.font_data.insert(
+            "noto_sans_sc".to_owned(),
+            Arc::new(egui::FontData::from_static(include_bytes!(
+                "../assets/fonts/NotoSansSC-Regular.otf"
+            ))),
+        );
+        if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+            fam.insert(0, "noto_sans".to_owned());
+            fam.push("noto_sans_sc".to_owned());
+        }
+        if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+            fam.push("noto_sans".to_owned());
+            fam.push("noto_sans_sc".to_owned());
+        }
         ctx.set_fonts(fonts);
 
         let mut visuals = egui::Visuals::light();
@@ -810,6 +849,8 @@ impl GViewerApp {
                 }
             };
 
+        i18n::set_language(app_config.language);
+
         let mut next_win_id = 1usize;
         let workspaces: Vec<WorkspaceTab> = (0..15).map(|_| WorkspaceTab::new(&mut next_win_id)).collect();
         let profile_store = Self::load_profiles_from_override(config_dir_override.as_ref());
@@ -879,6 +920,7 @@ impl GViewerApp {
             workspaces,
             show_sidebar: app_config.show_sidebar,
             sidebar_width: app_config.sidebar_width,
+            language: app_config.language,
             app_config,
             last_config_save: std::time::Instant::now(),
             search_query: String::new(),
@@ -920,7 +962,7 @@ impl GViewerApp {
             confirm_remove_win_obj: None,
             show_about: false,
             confirm_reset_config: false,
-            status_msg: "Open Local Folder or click Remote (Cmd+Shift+O), or drop a folder".to_string(),
+            status_msg: tr("Open Local Folder or click Remote (Cmd+Shift+O), or drop a folder").to_string(),
 
             screenshot_path,
             frame_count: 0,
@@ -970,6 +1012,33 @@ impl GViewerApp {
         }
     }
 
+    pub fn language(&self) -> Language {
+        self.language
+    }
+
+    pub fn set_language(&mut self, lang: Language) {
+        if self.language == lang {
+            return;
+        }
+        self.language = lang;
+        self.app_config.language = lang;
+        i18n::set_language(lang);
+        #[cfg(target_os = "macos")]
+        if self.mac_menu.is_some() {
+            self.mac_menu = Some(MacMenuBar::new());
+        }
+        self.save_current_folder_config();
+        let text = self.app_config.serialize_to_string();
+        if text != self.last_saved_config_text {
+            self.save_config_app();
+            self.last_saved_config_text = text;
+        }
+    }
+
+    fn docs_url(&self) -> String {
+        format!("{DOCS_URL}{}", self.language.docs_suffix())
+    }
+
     fn active_windows(&self) -> &[ViewportWindow] {
         &self.workspaces[self.active_workspace].windows
     }
@@ -982,6 +1051,7 @@ impl GViewerApp {
         if self.config_warning.is_some() {
             return;
         }
+        self.app_config.language = self.language;
         self.app_config.show_sidebar = self.show_sidebar;
         self.app_config.sidebar_width = self.sidebar_width;
         let proj_key = self.active_project_key();
@@ -1223,7 +1293,7 @@ impl GViewerApp {
         self.save_config_app();
         self.last_saved_config_text = self.app_config.serialize_to_string();
         Self::apply_theme(ctx);
-        self.status_msg = "Reset all workspace settings to defaults.".to_string();
+        self.status_msg = tr("Reset all workspace settings to defaults.").to_string();
     }
 
     fn resolve_series_4d(&mut self) {
@@ -1420,7 +1490,7 @@ impl GViewerApp {
         self.remote_browser_entries.clear();
         self.remote_browser_error = None;
         self.reset_project_and_workspaces();
-        self.status_msg = "Closed remote connection.".to_string();
+        self.status_msg = tr("Closed remote connection.").to_string();
     }
 
     pub fn remote_indicator_label(&self) -> String {
@@ -1444,7 +1514,7 @@ impl GViewerApp {
             }
             return format!("Remote: {trimmed}");
         }
-        "Remote".to_string()
+        tr("Remote").to_string()
     }
 
     #[doc(hidden)]
@@ -2402,7 +2472,7 @@ impl GViewerApp {
         let amp_curve_col = Color32::from_rgb(0, 76, 151);
         let trc_lbl = slice.col_labels.get(col).copied().unwrap_or(col as i32 + 1);
         let mut is_open = true;
-        egui::Window::new(format!("1D Trace — Win #{win_id}: {vol_name} (Trc {trc_lbl})"))
+        egui::Window::new(i18n::tr_1d_trace_title(win_id, &vol_name, trc_lbl))
             .id(egui::Id::new(("trace_1d_win", win_id)))
             .fade_out(false)
             .open(&mut is_open)
@@ -2414,14 +2484,14 @@ impl GViewerApp {
                 let dt_ms = slice.row_step_ms.max(0.1);
 
                 ui.horizontal_wrapped(|ui| {
-                    ui.checkbox(&mut t1d.show_fft, "FFT (Amp & Phase)");
+                    ui.checkbox(&mut t1d.show_fft, crate::i18n::tr("FFT (Amp & Phase)"));
                     ui.separator();
                     ui.checkbox(&mut t1d.agc, "AGC");
                     if t1d.agc {
                         ui.add(egui::DragValue::new(&mut t1d.agc_win_ms).speed(5.0).range(20.0..=800.0).suffix(" ms"));
                     }
                     ui.separator();
-                    ui.checkbox(&mut t1d.bandpass, "Bandpass");
+                    ui.checkbox(&mut t1d.bandpass, crate::i18n::tr("Bandpass"));
                     if t1d.bandpass {
                         for f in &mut t1d.bp_freqs {
                             ui.add(egui::DragValue::new(f).speed(1.0).range(0.0..=250.0));
@@ -2448,11 +2518,11 @@ impl GViewerApp {
                         .size(11.0),
                     );
                     ui.separator();
-                    ui.label("Zoom X:");
+                    ui.label(crate::i18n::tr("Zoom X:"));
                     ui.add(egui::DragValue::new(&mut t1d.zoom_x).speed(0.05).range(0.5..=20.0).suffix("x"));
-                    ui.label("Zoom Y:");
+                    ui.label(crate::i18n::tr("Zoom Y:"));
                     ui.add(egui::DragValue::new(&mut t1d.zoom_y).speed(0.05).range(0.25..=20.0).suffix("x"));
-                    if ui.small_button("Reset").clicked() {
+                    if ui.small_button(crate::i18n::tr("Reset")).clicked() {
                         t1d.zoom_x = 1.0;
                         t1d.zoom_y = 1.0;
                         t1d.pan_x = 0.0;
@@ -2574,12 +2644,12 @@ impl GViewerApp {
                     let (amp_db, phase_rad) = compute_trace_fft(&trace, dt_ms);
                     let nyq = (500.0 / dt_ms).max(50.0);
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("Spectrum:").size(11.0).strong());
-                        ui.label("Zoom X:");
+                        ui.label(RichText::new(crate::i18n::tr("Spectrum:")).size(11.0).strong());
+                        ui.label(crate::i18n::tr("Zoom X:"));
                         ui.add(egui::DragValue::new(&mut t1d.spec_zoom_x).speed(0.05).range(0.5..=20.0).suffix("x"));
-                        ui.label("Zoom Y:");
+                        ui.label(crate::i18n::tr("Zoom Y:"));
                         ui.add(egui::DragValue::new(&mut t1d.spec_zoom_y).speed(0.05).range(0.25..=20.0).suffix("x"));
-                        if ui.small_button("Reset Spec").clicked() {
+                        if ui.small_button(crate::i18n::tr("Reset Spec")).clicked() {
                             t1d.spec_zoom_x = 1.0;
                             t1d.spec_zoom_y = 1.0;
                             t1d.spec_pan_x = 0.0;
@@ -2672,7 +2742,7 @@ impl GViewerApp {
                     ap_all.text(
                         Pos2::new(a_in.left() + 4.0, amp_rect.top() + 2.0),
                         egui::Align2::LEFT_TOP,
-                        "Amplitude Spectrum (dB vs Hz)",
+                        tr("Amplitude Spectrum (dB vs Hz)"),
                         FontId::proportional(9.5),
                         lbl_col,
                     );
@@ -2758,7 +2828,7 @@ impl GViewerApp {
                     pp_all.text(
                         Pos2::new(p_in.left() + 4.0, ph_rect.top() + 2.0),
                         egui::Align2::LEFT_TOP,
-                        "Phase Spectrum (deg vs Hz)",
+                        tr("Phase Spectrum (deg vs Hz)"),
                         FontId::proportional(9.5),
                         lbl_col,
                     );
@@ -2883,7 +2953,7 @@ impl GViewerApp {
             14.0,
             sub_fg,
         );
-        if sub_resp.on_hover_text("Toggle Window Objects").clicked() {
+        if sub_resp.on_hover_text(crate::i18n::tr("Toggle Window Objects")).clicked() {
             win.show_subpanel = !win.show_subpanel;
         }
 
@@ -2906,7 +2976,7 @@ impl GViewerApp {
             })
             .collect();
         let title_names = match vis_names.len() {
-            0 => "Empty".to_string(),
+            0 => tr("Empty").to_string(),
             1 => vis_names[0].clone(),
             2 => format!("{} + {}", vis_names[0], vis_names[1]),
             n => format!("{} + {} (+{})", vis_names[0], vis_names[1], n - 2),
@@ -2987,7 +3057,7 @@ impl GViewerApp {
                         link_bg,
                         link_hover,
                         link_fg,
-                        "Link this window's slice & zoom with other linked windows",
+                        tr("Link this window's slice & zoom with other linked windows"),
                     )
                     .clicked()
                     {
@@ -3007,7 +3077,7 @@ impl GViewerApp {
                     )
                     .fill(if win.render_3d { Color32::from_rgb(0, 100, 190) } else { pal.btn_bg })
                     .min_size(Vec2::new(28.0, TOOLBAR_CTRL_H));
-                    if ui.add(mode_btn).on_hover_text("Toggle 2D / 3D rendering in this window").clicked() {
+                    if ui.add(mode_btn).on_hover_text(crate::i18n::tr("Toggle 2D / 3D rendering in this window")).clicked() {
                         win.render_3d = !win.render_3d;
                     }
 
@@ -3033,8 +3103,8 @@ impl GViewerApp {
                                 match idx {
                                     0 => {
                                         if ui
-                                            .checkbox(&mut win.state_2d.true_aspect_ratio, "True Aspect (1:1)")
-                                            .on_hover_text("Preserve 1:1 aspect ratio")
+                                            .checkbox(&mut win.state_2d.true_aspect_ratio, tr("True Aspect (1:1)"))
+                                            .on_hover_text(crate::i18n::tr("Preserve 1:1 aspect ratio"))
                                             .changed()
                                         {
                                             if win.state_2d.true_aspect_ratio {
@@ -3045,17 +3115,17 @@ impl GViewerApp {
                                         }
                                     }
                                     1 => {
-                                        if ui.checkbox(&mut win.state_2d.show_colorbar, "Colorbar").changed() {
+                                        if ui.checkbox(&mut win.state_2d.show_colorbar, crate::i18n::tr("Colorbar")).changed() {
                                             win.state_2d.invalidate_texture();
                                         }
                                     }
                                     2 => {
-                                        if ui.checkbox(&mut win.state_2d.show_timelines, "Z-Lines").changed() {
+                                        if ui.checkbox(&mut win.state_2d.show_timelines, crate::i18n::tr("Z-Lines")).changed() {
                                             win.state_2d.invalidate_texture();
                                         }
                                     }
                                     3 => {
-                                        if ui.checkbox(&mut win.state_2d.show_header_plot, "Header Plot").changed() {
+                                        if ui.checkbox(&mut win.state_2d.show_header_plot, crate::i18n::tr("Header Plot")).changed() {
                                             win.state_2d.invalidate_texture();
                                         }
                                     }
@@ -3063,7 +3133,7 @@ impl GViewerApp {
                                 }
                             }
                         });
-                        mb.response.on_hover_text("View operations (1:1, Colorbar, Z-Lines, Header Plot)");
+                        mb.response.on_hover_text(crate::i18n::tr("View operations (1:1, Colorbar, Z-Lines, Header Plot)"));
                     }
 
                     for op_idx in (0..inline_count).rev() {
@@ -3101,10 +3171,10 @@ impl GViewerApp {
                             _ => {}
                         }
                         let tip = match op_idx {
-                            0 => "True Aspect (1:1)",
-                            1 => "Show Colorbar",
-                            2 => "Show Z-Lines",
-                            3 => "Show Header Plot",
+                            0 => tr("True Aspect (1:1)"),
+                            1 => tr("Show Colorbar"),
+                            2 => tr("Show Z-Lines"),
+                            3 => tr("Show Header Plot"),
                             _ => "",
                         };
                         if btn_resp.on_hover_text(tip).clicked() {
@@ -3126,9 +3196,9 @@ impl GViewerApp {
                     }
 
                     if show_stretch {
-                        let reset_btn = egui::Button::new(RichText::new("Reset").size(10.5))
+                        let reset_btn = egui::Button::new(RichText::new(crate::i18n::tr("Reset")).size(10.5))
                             .min_size(Vec2::new(0.0, TOOLBAR_CTRL_H));
-                        if ui.add(reset_btn).on_hover_text("Reset 2D stretch & pan").clicked() {
+                        if ui.add(reset_btn).on_hover_text(crate::i18n::tr("Reset 2D stretch & pan")).clicked() {
                             win.state_2d.zoom_x = 1.0;
                             win.state_2d.zoom_y = 1.0;
                             win.state_2d.pan = Vec2::ZERO;
@@ -3136,7 +3206,7 @@ impl GViewerApp {
                         }
                         if ui
                             .add(egui::DragValue::new(&mut win.state_2d.zoom_y).speed(0.05).range(0.05..=1000.0).suffix("x"))
-                            .on_hover_text("Vertical stretch (length)")
+                            .on_hover_text(crate::i18n::tr("Vertical stretch (length)"))
                             .changed()
                         {
                             if win.state_2d.true_aspect_ratio {
@@ -3147,7 +3217,7 @@ impl GViewerApp {
                         ui.label(RichText::new("H:").size(10.5).color(pal.text_muted));
                         if ui
                             .add(egui::DragValue::new(&mut win.state_2d.zoom_x).speed(0.05).range(0.05..=1000.0).suffix("x"))
-                            .on_hover_text("Horizontal stretch (width)")
+                            .on_hover_text(crate::i18n::tr("Horizontal stretch (width)"))
                             .changed()
                         {
                             if win.state_2d.true_aspect_ratio {
@@ -3161,7 +3231,7 @@ impl GViewerApp {
                     // Per-window slice controls
                     if ui
                         .add(egui::DragValue::new(&mut win.slice_step).range(1..=50).speed(0.2))
-                        .on_hover_text("Slice step increment")
+                        .on_hover_text(crate::i18n::tr("Slice step increment"))
                         .changed()
                     {
                         slice_changed = true;
@@ -3175,7 +3245,7 @@ impl GViewerApp {
                             pal.btn_bg,
                             pal.active_bg,
                             pal.text_primary,
-                            "Next slice",
+                            tr("Next slice"),
                         )
                         .clicked()
                         {
@@ -3204,7 +3274,7 @@ impl GViewerApp {
                             pal.btn_bg,
                             pal.active_bg,
                             pal.text_primary,
-                            "Previous slice",
+                            tr("Previous slice"),
                         )
                         .clicked()
                         {
@@ -3249,7 +3319,7 @@ impl GViewerApp {
             let close_bg = if close_resp.hovered() { Color32::from_rgb(248, 224, 224) } else { pal.btn_bg };
             ui.painter().rect_filled(close_r, 3.0, close_bg);
             paint_icon(ui.painter(), close_r, egui_phosphor::regular::X, 12.0, pal.text_primary);
-            if close_resp.on_hover_text("Close window").clicked() {
+            if close_resp.on_hover_text(crate::i18n::tr("Close window")).clicked() {
                 *close_requested = true;
             }
         }
@@ -3285,7 +3355,7 @@ impl GViewerApp {
 
             ui.painter().rect_filled(sub_r, 0.0, pal.subpanel_bg);
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(sub_r.shrink(6.0)), |ui| {
-                ui.label(RichText::new("Window Objects").strong().size(11.0).color(pal.text_primary));
+                ui.label(RichText::new(crate::i18n::tr("Window Objects")).strong().size(11.0).color(pal.text_primary));
                 ui.separator();
                 if !win.render_3d && !win.items.is_empty() {
                     ui.horizontal(|ui| {
@@ -3301,7 +3371,7 @@ impl GViewerApp {
                             pal.text_primary
                         };
                         let r_btn = egui::Button::new(
-                            RichText::new(format!("{} Ruler", egui_phosphor::regular::RULER))
+                            RichText::new(format!("{} {}", egui_phosphor::regular::RULER, tr("Ruler")))
                                 .size(10.5)
                                 .color(r_fg),
                         )
@@ -3309,7 +3379,7 @@ impl GViewerApp {
                         .min_size(Vec2::new(0.0, 20.0));
                         if ui
                             .add(r_btn)
-                            .on_hover_text("Toggle 2D distance/time ruler (R)")
+                            .on_hover_text(crate::i18n::tr("Toggle 2D distance/time ruler (R)"))
                             .clicked()
                         {
                             win.state_2d.ruler_active = !win.state_2d.ruler_active;
@@ -3343,7 +3413,7 @@ impl GViewerApp {
                     ui.add_space(4.0);
                 }
                 if win.items.is_empty() {
-                    ui.label(RichText::new("Drag dataset from Project Objects").size(10.5).color(pal.text_muted));
+                    ui.label(RichText::new(crate::i18n::tr("Drag dataset from Project Objects")).size(10.5).color(pal.text_muted));
                 } else {
                     egui::ScrollArea::both().id_salt(("win_objs_scroll", win.id)).show(ui, |ui| {
                         let has_3d_vol = win
@@ -3361,7 +3431,7 @@ impl GViewerApp {
                         let total_items = win.items.len();
 
                         if total_items >= 2 && !win.render_3d {
-                            ui.label(RichText::new("Layer Blend").strong().size(11.0).color(pal.text_primary));
+                            ui.label(RichText::new(crate::i18n::tr("Layer Blend")).strong().size(11.0).color(pal.text_primary));
                             ui.separator();
                             let mut blend_tex_changed = false;
                             let vis_a_idx = visible_indices.first().copied();
@@ -3369,11 +3439,11 @@ impl GViewerApp {
                             let name_a = vis_a_idx
                                 .and_then(|i| volumes.get(win.items[i].vol_idx))
                                 .map(|v| v.name.as_str())
-                                .unwrap_or("None");
+                                .unwrap_or(tr("None"));
                             let name_b = vis_b_idx
                                 .and_then(|i| volumes.get(win.items[i].vol_idx))
                                 .map(|v| v.name.as_str())
-                                .unwrap_or("None");
+                                .unwrap_or(tr("None"));
                             let mut pick_a: Option<usize> = None;
                             let mut pick_b: Option<usize> = None;
                             let mut swap_ab = false;
@@ -3413,7 +3483,7 @@ impl GViewerApp {
                                             }
                                         }
                                     });
-                                if vis_a_idx.is_some() && vis_b_idx.is_some() && ui.small_button("Swap").on_hover_text("Swap Layer A and Layer B").clicked() {
+                                if vis_a_idx.is_some() && vis_b_idx.is_some() && ui.small_button(crate::i18n::tr("Swap")).on_hover_text(crate::i18n::tr("Swap Layer A and Layer B")).clicked() {
                                     swap_ab = true;
                                 }
                             });
@@ -3445,7 +3515,7 @@ impl GViewerApp {
                                 .collect();
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 3.0;
-                                ui.label(RichText::new("Mode").size(10.0).color(pal.text_muted));
+                                ui.label(RichText::new(crate::i18n::tr("Mode")).size(10.0).color(pal.text_muted));
                                 egui::ComboBox::from_id_salt(("win_blend_mode", win.id))
                                     .selected_text(win.state_2d.blend_mode.label())
                                     .width(102.0)
@@ -3464,7 +3534,7 @@ impl GViewerApp {
                                             egui::Slider::new(&mut win.state_2d.blend_alpha, 0.0..=1.0)
                                                 .step_by(0.01)
                                                 .custom_formatter(|v, _| format!("{:.0}%", v * 100.0))
-                                                .text("Opacity"),
+                                                .text(crate::i18n::tr("Opacity")),
                                         )
                                         .changed()
                                     {
@@ -3476,51 +3546,51 @@ impl GViewerApp {
                                         egui::Slider::new(&mut win.state_2d.blend_swipe_pos, 0.02..=0.98)
                                             .step_by(0.01)
                                             .custom_formatter(|v, _| format!("{:.0}%", v * 100.0))
-                                            .text("Split"),
+                                            .text(crate::i18n::tr("Split")),
                                     );
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 4.0;
-                                        let dir_lbl = if win.state_2d.blend_swipe_vertical { "Vert" } else { "Horiz" };
+                                        let dir_lbl = if win.state_2d.blend_swipe_vertical { tr("Vert") } else { tr("Horiz") };
                                         if ui
                                             .small_button(dir_lbl)
-                                            .on_hover_text("Toggle vertical/horizontal curtain split")
+                                            .on_hover_text(crate::i18n::tr("Toggle vertical/horizontal curtain split"))
                                             .clicked()
                                         {
                                             win.state_2d.blend_swipe_vertical = !win.state_2d.blend_swipe_vertical;
                                         }
-                                        ui.checkbox(&mut win.state_2d.blend_invert, "Swap");
+                                        ui.checkbox(&mut win.state_2d.blend_invert, crate::i18n::tr("Swap"));
                                     });
                                 }
                                 BlendMode::Checkerboard => {
                                     if ui
-                                        .add(egui::Slider::new(&mut win.state_2d.blend_checker_cells, 2..=32).text("Grid"))
+                                        .add(egui::Slider::new(&mut win.state_2d.blend_checker_cells, 2..=32).text(crate::i18n::tr("Grid")))
                                         .changed()
                                     {
                                         blend_tex_changed = true;
                                     }
-                                    if ui.checkbox(&mut win.state_2d.blend_invert, "Invert").changed() {
+                                    if ui.checkbox(&mut win.state_2d.blend_invert, crate::i18n::tr("Invert")).changed() {
                                         blend_tex_changed = true;
                                     }
                                 }
                                 BlendMode::Interleaved => {
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 3.0;
-                                        ui.label(RichText::new("Traces").size(10.0).color(pal.text_muted));
+                                        ui.label(RichText::new(crate::i18n::tr("Traces")).size(10.0).color(pal.text_muted));
                                         if ui
                                             .add(egui::DragValue::new(&mut win.state_2d.blend_interleave_traces).speed(0.5).range(1..=200))
                                             .changed()
                                         {
                                             blend_tex_changed = true;
                                         }
-                                        if ui.checkbox(&mut win.state_2d.blend_invert, "Inv").changed() {
+                                        if ui.checkbox(&mut win.state_2d.blend_invert, crate::i18n::tr("Inv")).changed() {
                                             blend_tex_changed = true;
                                         }
                                     });
                                 }
                                 BlendMode::WiggleOverColor => {
                                     ui.horizontal(|ui| {
-                                        ui.label(RichText::new("A: Color | B: Wiggle").size(10.0).color(pal.text_muted));
-                                        if visible_indices.len() >= 2 && ui.small_button("Swap A/B").clicked() {
+                                        ui.label(RichText::new(crate::i18n::tr("A: Color | B: Wiggle")).size(10.0).color(pal.text_muted));
+                                        if visible_indices.len() >= 2 && ui.small_button(crate::i18n::tr("Swap A/B")).clicked() {
                                             win.items.swap(visible_indices[0], visible_indices[1]);
                                             blend_tex_changed = true;
                                         }
@@ -3548,7 +3618,7 @@ impl GViewerApp {
                             if let Some(v) = volumes.get(vi) {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 2.0;
-                                    if ui.checkbox(&mut item.visible, "").on_hover_text("Show / Hide in this window").changed() {
+                                    if ui.checkbox(&mut item.visible, "").on_hover_text(crate::i18n::tr("Show / Hide in this window")).changed() {
                                         win.state_2d.invalidate_texture();
                                     }
                                     if icon_btn(
@@ -3559,7 +3629,7 @@ impl GViewerApp {
                                         pal.btn_bg,
                                         Color32::from_rgb(248, 224, 224),
                                         pal.text_primary,
-                                        "Remove from window",
+                                        tr("Remove from window"),
                                     )
                                     .clicked()
                                     {
@@ -3576,7 +3646,7 @@ impl GViewerApp {
                                             pal.btn_bg,
                                             if can_up { pal.active_bg } else { pal.btn_bg },
                                             if can_up { pal.text_primary } else { disabled_fg },
-                                            "Move layer earlier (A)",
+                                            tr("Move layer earlier (A)"),
                                         )
                                         .clicked()
                                             && can_up
@@ -3593,7 +3663,7 @@ impl GViewerApp {
                                             pal.btn_bg,
                                             if can_dn { pal.active_bg } else { pal.btn_bg },
                                             if can_dn { pal.text_primary } else { disabled_fg },
-                                            "Move layer later (B)",
+                                            tr("Move layer later (B)"),
                                         )
                                         .clicked()
                                             && can_dn
@@ -3630,7 +3700,7 @@ impl GViewerApp {
                                 let mut obj_changed = false;
                                 let stable_id = item.series_name.clone().unwrap_or_else(|| v.name.clone());
                                 egui::CollapsingHeader::new(
-                                    RichText::new("Display & Scale")
+                                    RichText::new(crate::i18n::tr("Display & Scale"))
                                         .size(10.5)
                                         .color(pal.text_muted),
                                 )
@@ -3639,7 +3709,7 @@ impl GViewerApp {
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 3.0;
-                                        ui.label(RichText::new("Gain").size(10.0).color(Color32::GRAY));
+                                        ui.label(RichText::new(crate::i18n::tr("Gain")).size(10.0).color(Color32::GRAY));
                                         if ui
                                             .add(egui::DragValue::new(&mut item.gain).speed(0.1).range(0.01..=100_000.0).prefix("x"))
                                             .changed()
@@ -3649,7 +3719,7 @@ impl GViewerApp {
                                     });
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 3.0;
-                                        ui.label(RichText::new("Clip").size(10.0).color(Color32::GRAY));
+                                        ui.label(RichText::new(crate::i18n::tr("Clip")).size(10.0).color(Color32::GRAY));
                                         egui::ComboBox::from_id_salt(("obj_clip_mode", win.id, &stable_id))
                                             .selected_text(item.clip_mode.label())
                                             .width(76.0)
@@ -3672,7 +3742,7 @@ impl GViewerApp {
                                                     .step_by(0.1)
                                                     .suffix("%"),
                                             )
-                                            .on_hover_text("Percentile clip (suppresses FWI/RTM singularities)")
+                                            .on_hover_text(crate::i18n::tr("Percentile clip (suppresses FWI/RTM singularities)"))
                                             .changed()
                                         {
                                             obj_changed = true;
@@ -3680,7 +3750,7 @@ impl GViewerApp {
                                     }
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 2.0;
-                                        ui.label(RichText::new("Min").size(10.0).color(Color32::GRAY));
+                                        ui.label(RichText::new(crate::i18n::tr("Min")).size(10.0).color(Color32::GRAY));
                                         if ui.add(egui::DragValue::new(&mut item.clip_min).speed(0.05)).changed() {
                                             if item.clip_mode != ClipMode::Manual {
                                                 item.clip_max = v.max_amp;
@@ -3688,7 +3758,7 @@ impl GViewerApp {
                                             item.clip_mode = ClipMode::Manual;
                                             obj_changed = true;
                                         }
-                                        ui.label(RichText::new("Max").size(10.0).color(Color32::GRAY));
+                                        ui.label(RichText::new(crate::i18n::tr("Max")).size(10.0).color(Color32::GRAY));
                                         if ui.add(egui::DragValue::new(&mut item.clip_max).speed(0.05)).changed() {
                                             if item.clip_mode != ClipMode::Manual {
                                                 item.clip_min = v.min_amp;
@@ -3697,7 +3767,7 @@ impl GViewerApp {
                                             obj_changed = true;
                                         }
                                     });
-                                    if item.clip_mode == ClipMode::Manual && ui.small_button("Auto %").clicked() {
+                                    if item.clip_mode == ClipMode::Manual && ui.small_button(crate::i18n::tr("Auto %")).clicked() {
                                         item.clip_mode = if item.cmap.is_sequential() || v.min_amp >= 0.0 {
                                             ClipMode::AsymmetricPercentile
                                         } else {
@@ -3723,15 +3793,15 @@ impl GViewerApp {
                                     });
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 4.0;
-                                        if ui.checkbox(&mut item.show_color, "Color").changed() {
+                                        if ui.checkbox(&mut item.show_color, crate::i18n::tr("Color")).changed() {
                                             obj_changed = true;
                                         }
-                                        if ui.checkbox(&mut item.show_wiggle, "Wiggle").changed() {
+                                        if ui.checkbox(&mut item.show_wiggle, crate::i18n::tr("Wiggle")).changed() {
                                             obj_changed = true;
                                         }
                                         if ui
-                                            .checkbox(&mut item.reversed_polarity, "Rev")
-                                            .on_hover_text("Reversed polarity")
+                                            .checkbox(&mut item.reversed_polarity, tr("Rev"))
+                                            .on_hover_text(crate::i18n::tr("Reversed polarity"))
                                             .changed()
                                         {
                                             obj_changed = true;
@@ -3765,21 +3835,21 @@ impl GViewerApp {
                                             .map(|i| i.estimated_max_fold)
                                             .unwrap_or(1);
                                         let btn_lbl = if has_filter {
-                                            RichText::new("Header Filters (Active)")
+                                            RichText::new(crate::i18n::tr("Header Filters (Active)"))
                                                 .size(10.0)
                                                 .strong()
                                                 .color(Color32::from_rgb(185, 85, 0))
                                         } else if fold > 1 {
-                                            RichText::new(format!("Header Filters (Fold {fold})"))
+                                            RichText::new(i18n::tr_header_filters_fold(fold))
                                                 .size(10.0)
                                                 .strong()
                                                 .color(Color32::from_rgb(185, 85, 0))
                                         } else {
-                                            RichText::new("Header Filters...").size(10.0)
+                                            RichText::new(crate::i18n::tr("Header Filters...")).size(10.0)
                                         };
                                         if ui
                                             .small_button(btn_lbl)
-                                            .on_hover_text("Filter traces by Offset, FFID, ShotPoint, or custom SEG-Y headers")
+                                            .on_hover_text(crate::i18n::tr("Filter traces by Offset, FFID, ShotPoint, or custom SEG-Y headers"))
                                             .clicked()
                                         {
                                             *nd_filter_req = Some(vi);
@@ -3798,7 +3868,7 @@ impl GViewerApp {
                         }
                         if win.render_3d || has_3d_vol {
                             ui.add_space(6.0);
-                            ui.label(RichText::new("3D Cube & Cut Plane").strong().size(11.0).color(pal.text_primary));
+                            ui.label(RichText::new(crate::i18n::tr("3D Cube & Cut Plane")).strong().size(11.0).color(pal.text_primary));
                             ui.separator();
                             let (nx, ny, nz) = win
                                 .first_visible_vol()
@@ -3808,7 +3878,7 @@ impl GViewerApp {
                             let mut cube_slice_changed = false;
                             if nx > 1 {
                                 ui.horizontal(|ui| {
-                                    if ui.checkbox(&mut win.state_3d.show_inline, "Inline").changed() {
+                                    if ui.checkbox(&mut win.state_3d.show_inline, crate::i18n::tr("Inline")).changed() {
                                         cube_slice_changed = true;
                                     }
                                     if ui.add(egui::Slider::new(&mut win.inline_idx, 0..=nx.saturating_sub(1)).show_value(false)).changed() {
@@ -3819,7 +3889,7 @@ impl GViewerApp {
                             }
                             if ny > 1 {
                                 ui.horizontal(|ui| {
-                                    if ui.checkbox(&mut win.state_3d.show_xline, "Xline").changed() {
+                                    if ui.checkbox(&mut win.state_3d.show_xline, crate::i18n::tr("Xline")).changed() {
                                         cube_slice_changed = true;
                                     }
                                     if ui.add(egui::Slider::new(&mut win.xline_idx, 0..=ny.saturating_sub(1)).show_value(false)).changed() {
@@ -3839,13 +3909,13 @@ impl GViewerApp {
                                     }
                                 });
                             }
-                            if ui.checkbox(&mut win.state_3d.cutaway_mode, "Cutaway").changed() {
+                            if ui.checkbox(&mut win.state_3d.cutaway_mode, crate::i18n::tr("Cutaway")).changed() {
                                 cube_slice_changed = true;
                             }
-                            if ui.checkbox(&mut win.state_3d.show_box, "Cube Box").changed() {
+                            if ui.checkbox(&mut win.state_3d.show_box, crate::i18n::tr("Cube Box")).changed() {
                                 cube_slice_changed = true;
                             }
-                            if ui.checkbox(&mut win.state_3d.show_cut, "Cut Plane").changed() {
+                            if ui.checkbox(&mut win.state_3d.show_cut, crate::i18n::tr("Cut Plane")).changed() {
                                 if win.state_3d.show_cut {
                                     win.slice_axis = SliceAxis::ArbitraryCut;
                                 } else if win.slice_axis == SliceAxis::ArbitraryCut {
@@ -3859,11 +3929,11 @@ impl GViewerApp {
                                     win.state_2d.invalidate_texture();
                                     cube_slice_changed = true;
                                 }
-                                if ui.add(egui::Slider::new(&mut win.state_3d.cut_dip_deg, -45.0..=45.0).text("Dip°")).changed() {
+                                if ui.add(egui::Slider::new(&mut win.state_3d.cut_dip_deg, -45.0..=45.0).text(crate::i18n::tr("Dip°"))).changed() {
                                     win.state_2d.invalidate_texture();
                                     cube_slice_changed = true;
                                 }
-                                if ui.add(egui::Slider::new(&mut win.state_3d.cut_offset, -0.45..=0.45).text("Off")).changed() {
+                                if ui.add(egui::Slider::new(&mut win.state_3d.cut_offset, -0.45..=0.45).text(crate::i18n::tr("Off"))).changed() {
                                     win.state_2d.invalidate_texture();
                                     cube_slice_changed = true;
                                 }
@@ -3971,7 +4041,7 @@ impl GViewerApp {
                             pal.btn_bg,
                             pal.active_bg,
                             pal.text_primary,
-                            "Previous iteration",
+                            tr("Previous iteration"),
                         )
                         .clicked()
                         {
@@ -3998,7 +4068,7 @@ impl GViewerApp {
                             pal.btn_bg,
                             pal.active_bg,
                             pal.text_primary,
-                            "Next iteration",
+                            tr("Next iteration"),
                         )
                         .clicked()
                         {
@@ -4020,11 +4090,10 @@ impl GViewerApp {
                             cur_fname.to_string()
                         };
                         ui.label(
-                            RichText::new(format!(
-                                "Frame {}/{} — {}",
+                            RichText::new(i18n::tr_frame_of(
                                 win.scrubber_4d.frame_idx + 1,
                                 n_frames,
-                                short_name
+                                &short_name,
                             ))
                             .size(10.5)
                             .monospace()
@@ -4037,13 +4106,13 @@ impl GViewerApp {
                             ui.separator();
                             ui.label(RichText::new("FPS").size(10.0).color(pal.text_muted));
                             ui.add(egui::DragValue::new(&mut win.scrubber_4d.fps).speed(0.2).range(0.5..=30.0));
-                            ui.checkbox(&mut win.scrubber_4d.loop_play, "Loop");
+                            ui.checkbox(&mut win.scrubber_4d.loop_play, crate::i18n::tr("Loop"));
                         }
 
                         if scrubber_r.width() > 470.0 {
                             let live_on = win.scrubber_4d.live_follow;
                             let live_btn = egui::Button::new(
-                                RichText::new("Live")
+                                RichText::new(crate::i18n::tr("Live"))
                                     .size(10.0)
                                     .strong()
                                     .color(if live_on { Color32::WHITE } else { pal.text_primary }),
@@ -4052,7 +4121,7 @@ impl GViewerApp {
                             .small();
                             if ui
                                 .add(live_btn)
-                                .on_hover_text("Live Watch: auto-jump to newly detected iterations in folder")
+                                .on_hover_text(crate::i18n::tr("Live Watch: auto-jump to newly detected iterations in folder"))
                                 .clicked()
                             {
                                 win.scrubber_4d.live_follow = !win.scrubber_4d.live_follow;
@@ -4070,7 +4139,7 @@ impl GViewerApp {
                                 .map(|it| it.clip_mode == ClipMode::Manual)
                                 .unwrap_or(false);
                             let lock_btn = egui::Button::new(
-                                RichText::new(if is_locked { "Clip Locked" } else { "Lock Clip" })
+                                RichText::new(if is_locked { tr("Clip Locked") } else { tr("Lock Clip") })
                                     .size(10.0)
                                     .color(if is_locked { Color32::WHITE } else { pal.text_primary }),
                             )
@@ -4078,7 +4147,7 @@ impl GViewerApp {
                             .small();
                             if ui
                                 .add(lock_btn)
-                                .on_hover_text("Freeze colorbar min/max across all 4D iterations")
+                                .on_hover_text(crate::i18n::tr("Freeze colorbar min/max across all 4D iterations"))
                                 .clicked()
                             {
                                 let (lo, hi) = win.state_2d.eff_range;
@@ -4301,7 +4370,7 @@ impl GViewerApp {
                             p.text(
                                 canvas_r.center(),
                                 egui::Align2::CENTER_CENTER,
-                                "Loading slice out-of-core...",
+                                tr("Loading slice out-of-core..."),
                                 FontId::proportional(13.0),
                                 pal.text_muted,
                             );
@@ -4330,7 +4399,7 @@ impl GViewerApp {
                                 p.text(
                                     badge_r.center(),
                                     egui::Align2::CENTER_CENTER,
-                                    if any_preview { "Refining..." } else { "Loading..." },
+                                    if any_preview { tr("Refining...") } else { tr("Loading...") },
                                     FontId::proportional(10.5),
                                     Color32::WHITE,
                                 );
@@ -4572,7 +4641,7 @@ impl GViewerApp {
             p.text(
                 canvas_r.center(),
                 egui::Align2::CENTER_CENTER,
-                "Drag a dataset from Project Objects\nor drop a project folder onto the window",
+                tr("Drag a dataset from Project Objects\nor drop a project folder onto the window"),
                 FontId::proportional(13.0),
                 pal.text_muted,
             );
@@ -4806,25 +4875,25 @@ impl GViewerApp {
                         ui.set_width(pal_w - 28.0);
                 // Header bar
                 ui.horizontal(|ui| {
-                    if step != RemotePaletteStep::Connect && ui.small_button("< Back").clicked() {
+                    if step != RemotePaletteStep::Connect && ui.small_button(crate::i18n::tr("< Back")).clicked() {
                         next_step = Some(RemotePaletteStep::Connect);
                     }
                     let title_text = match step {
-                        RemotePaletteStep::Connect => "Remote Explorer — Connect to Remote",
-                        RemotePaletteStep::Configure(ProfileKind::Sftp) => "Configure SSH / SFTP Connection",
-                        RemotePaletteStep::Configure(ProfileKind::S3) => "Configure S3 / S3-Compatible Connection",
-                        RemotePaletteStep::Configure(ProfileKind::Gcs) => "Configure Google Cloud Storage (GCS)",
-                        RemotePaletteStep::Configure(ProfileKind::Http) => "Configure HTTP(S) Storage",
+                        RemotePaletteStep::Connect => tr("Remote Explorer — Connect to Remote"),
+                        RemotePaletteStep::Configure(ProfileKind::Sftp) => tr("Configure SSH / SFTP Connection"),
+                        RemotePaletteStep::Configure(ProfileKind::S3) => tr("Configure S3 / S3-Compatible Connection"),
+                        RemotePaletteStep::Configure(ProfileKind::Gcs) => tr("Configure Google Cloud Storage (GCS)"),
+                        RemotePaletteStep::Configure(ProfileKind::Http) => tr("Configure HTTP(S) Storage"),
                         RemotePaletteStep::BrowseFolder(k) => match k {
-                            ProfileKind::Sftp => "Select Remote Folder (SSH / SFTP)",
-                            ProfileKind::S3 => "Select Remote Folder (S3)",
-                            ProfileKind::Gcs => "Select Remote Folder (GCS)",
-                            ProfileKind::Http => "Select Remote Folder (HTTP)",
+                            ProfileKind::Sftp => tr("Select Remote Folder (SSH / SFTP)"),
+                            ProfileKind::S3 => tr("Select Remote Folder (S3)"),
+                            ProfileKind::Gcs => tr("Select Remote Folder (GCS)"),
+                            ProfileKind::Http => tr("Select Remote Folder (HTTP)"),
                         },
                     };
                     ui.label(RichText::new(title_text).strong().size(13.0).color(pal.text_primary));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Close").clicked() {
+                        if ui.small_button(crate::i18n::tr("Close")).clicked() {
                             close_clicked = true;
                         }
                     });
@@ -4836,7 +4905,7 @@ impl GViewerApp {
                         let search_resp = ui.add(
                             egui::TextEdit::singleline(&mut self.remote_palette.search)
                                 .desired_width(f32::INFINITY)
-                                .hint_text("Search saved connections, SSH hosts, or paste ssh user@host / sftp:// / s3:// / gs:// / https://"),
+                                .hint_text(crate::i18n::tr("Search saved connections, SSH hosts, or paste ssh user@host / sftp:// / s3:// / gs:// / https://")),
                         );
                         search_resp.widget_info(|| {
                             egui::WidgetInfo::labeled(
@@ -4859,7 +4928,7 @@ impl GViewerApp {
                             || q_low.starts_with("https://");
                         if is_quick_paste {
                             if ui
-                                .button(format!("Quick Connect: {q_raw}"))
+                                .button(i18n::tr_quick_connect(&q_raw))
                                 .clicked()
                             {
                                 quick_paste_action = Some(q_raw.clone());
@@ -4873,7 +4942,7 @@ impl GViewerApp {
                             .show(ui, |ui| {
                                 if let Some(active_kind) = active_remote {
                                     ui.label(
-                                        RichText::new("ACTIVE CONNECTION")
+                                        RichText::new(crate::i18n::tr("ACTIVE CONNECTION"))
                                             .size(10.5)
                                             .strong()
                                             .color(pal.text_muted),
@@ -4895,7 +4964,7 @@ impl GViewerApp {
                                                 .size(11.5)
                                                 .color(col),
                                         );
-                                        if ui.small_button("Browse Current Folder").clicked() {
+                                        if ui.small_button(crate::i18n::tr("Browse Current Folder")).clicked() {
                                             if let Some(ref scfg) = self.watched_sftp_cfg {
                                                 self.remote_sftp_cfg = scfg.clone();
                                             } else if let Some(ref rcfg) = self.watched_remote_cfg {
@@ -4909,7 +4978,7 @@ impl GViewerApp {
                                             let cur = self.watched_remote_uri.clone();
                                             browse_request = Some((active_kind, cur));
                                         }
-                                        if ui.small_button("Close Remote Connection").clicked() {
+                                        if ui.small_button(crate::i18n::tr("Close Remote Connection")).clicked() {
                                             close_remote_clicked = true;
                                         }
                                     });
@@ -4930,14 +4999,14 @@ impl GViewerApp {
                                     .collect();
 
                                 ui.label(
-                                    RichText::new("SAVED CONNECTIONS")
+                                    RichText::new(crate::i18n::tr("SAVED CONNECTIONS"))
                                         .size(10.5)
                                         .strong()
                                         .color(pal.text_muted),
                                 );
                                 if filtered_profiles.is_empty() {
                                     ui.label(
-                                        RichText::new("No matching saved connections.")
+                                        RichText::new(crate::i18n::tr("No matching saved connections."))
                                             .size(11.0)
                                             .color(pal.text_muted),
                                     );
@@ -4992,13 +5061,13 @@ impl GViewerApp {
                                                 connect_prof = Some(prof.clone());
                                             }
                                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                if ui.small_button("Delete").clicked() {
+                                                if ui.small_button(crate::i18n::tr("Delete")).clicked() {
                                                     delete_prof_id = Some(prof.id.clone());
                                                 }
-                                                if ui.small_button("Edit").clicked() {
+                                                if ui.small_button(crate::i18n::tr("Edit")).clicked() {
                                                     edit_prof = Some(prof.clone());
                                                 }
-                                                if prof.kind != ProfileKind::Http && ui.small_button("Browse").clicked() {
+                                                if prof.kind != ProfileKind::Http && ui.small_button(crate::i18n::tr("Browse")).clicked() {
                                                     browse_prof = Some(prof.clone());
                                                 }
                                             });
@@ -5009,16 +5078,16 @@ impl GViewerApp {
 
                                 ui.horizontal(|ui| {
                                     ui.label(
-                                        RichText::new("SSH CONFIG HOSTS")
+                                        RichText::new(crate::i18n::tr("SSH CONFIG HOSTS"))
                                             .size(10.5)
                                             .strong()
                                             .color(pal.text_muted),
                                     );
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if ui.small_button("Reload").clicked() {
+                                        if ui.small_button(crate::i18n::tr("Reload")).clicked() {
                                             reload_ssh_hosts = true;
                                         }
-                                        if !self.headless_mode && ui.small_button("Pick...").clicked() {
+                                        if !self.headless_mode && ui.small_button(crate::i18n::tr("Pick...")).clicked() {
                                             if let Some(p) = rfd::FileDialog::new().pick_file() {
                                                 self.remote_sftp_cfg.ssh_config_path = p.to_string_lossy().to_string();
                                                 reload_ssh_hosts = true;
@@ -5044,7 +5113,7 @@ impl GViewerApp {
                                     .collect();
                                 if filtered_hosts.is_empty() {
                                     ui.label(
-                                        RichText::new("No SSH hosts parsed (set SSH config path above or add manually below).")
+                                        RichText::new(crate::i18n::tr("No SSH hosts parsed (set SSH config path above or add manually below)."))
                                             .size(11.0)
                                             .color(pal.text_muted),
                                     );
@@ -5062,7 +5131,7 @@ impl GViewerApp {
                                                 select_ssh_host = Some((host.clone(), true));
                                             }
                                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                if ui.small_button("Configure").clicked() {
+                                                if ui.small_button(crate::i18n::tr("Configure")).clicked() {
                                                     select_ssh_host = Some((host.clone(), false));
                                                 }
                                             });
@@ -5072,22 +5141,22 @@ impl GViewerApp {
                                 ui.separator();
 
                                 ui.label(
-                                    RichText::new("ADD NEW CONNECTION")
+                                    RichText::new(crate::i18n::tr("ADD NEW CONNECTION"))
                                         .size(10.5)
                                         .strong()
                                         .color(pal.text_muted),
                                 );
                                 ui.horizontal_wrapped(|ui| {
-                                    if ui.button("+ Add New SSH / SFTP Host...").clicked() {
+                                    if ui.button(crate::i18n::tr("+ Add New SSH / SFTP Host...")).clicked() {
                                         next_step = Some(RemotePaletteStep::Configure(ProfileKind::Sftp));
                                     }
-                                    if ui.button("+ Add New S3 / S3-Compatible...").clicked() {
+                                    if ui.button(crate::i18n::tr("+ Add New S3 / S3-Compatible...")).clicked() {
                                         next_step = Some(RemotePaletteStep::Configure(ProfileKind::S3));
                                     }
-                                    if ui.button("+ Add New Google Cloud Storage (GCS)...").clicked() {
+                                    if ui.button(crate::i18n::tr("+ Add New Google Cloud Storage (GCS)...")).clicked() {
                                         next_step = Some(RemotePaletteStep::Configure(ProfileKind::Gcs));
                                     }
-                                    if ui.button("+ Add New HTTP(S) Storage...").clicked() {
+                                    if ui.button(crate::i18n::tr("+ Add New HTTP(S) Storage...")).clicked() {
                                         next_step = Some(RemotePaletteStep::Configure(ProfileKind::Http));
                                     }
                                 });
@@ -5095,7 +5164,7 @@ impl GViewerApp {
                     }
                     RemotePaletteStep::Configure(kind) => {
                         ui.horizontal(|ui| {
-                            ui.label("Profile Name:");
+                            ui.label(crate::i18n::tr("Profile Name:"));
                             let r = ui.add(
                                 egui::TextEdit::singleline(&mut self.profile_save_name)
                                     .desired_width(220.0)
@@ -5113,7 +5182,7 @@ impl GViewerApp {
 
                         if kind == ProfileKind::Sftp {
                             ui.horizontal(|ui| {
-                                ui.label("SSH Command:");
+                                ui.label(crate::i18n::tr("SSH Command:"));
                                 let r = ui.add(
                                     egui::TextEdit::singleline(&mut self.remote_palette.ssh_cmd_input)
                                         .desired_width(390.0)
@@ -5126,7 +5195,7 @@ impl GViewerApp {
                                         "SSH Command",
                                     )
                                 });
-                                if ui.small_button("Parse").clicked() {
+                                if ui.small_button(crate::i18n::tr("Parse")).clicked() {
                                     parse_ssh_cmd = Some(self.remote_palette.ssh_cmd_input.clone());
                                 }
                             });
@@ -5135,11 +5204,11 @@ impl GViewerApp {
                                 .num_columns(2)
                                 .spacing([8.0, 6.0])
                                 .show(ui, |ui| {
-                                    ui.label("Host:");
+                                    ui.label(crate::i18n::tr("Host:"));
                                     let host_r = ui.add(
                                         egui::TextEdit::singleline(&mut self.remote_sftp_cfg.host)
                                             .desired_width(420.0)
-                                            .hint_text("SSH alias from ~/.ssh/config or hostname"),
+                                            .hint_text(crate::i18n::tr("SSH alias from ~/.ssh/config or hostname")),
                                     );
                                     host_r.widget_info(|| {
                                         egui::WidgetInfo::labeled(
@@ -5150,7 +5219,7 @@ impl GViewerApp {
                                     });
                                     ui.end_row();
 
-                                    ui.label("Remote Path:");
+                                    ui.label(crate::i18n::tr("Remote Path:"));
                                     ui.horizontal(|ui| {
                                         let rp_r = ui.add(
                                             egui::TextEdit::singleline(&mut self.remote_sftp_cfg.remote_path)
@@ -5164,21 +5233,21 @@ impl GViewerApp {
                                                 "Remote Path",
                                             )
                                         });
-                                        if ui.small_button("Browse Folders...").clicked() {
+                                        if ui.small_button(crate::i18n::tr("Browse Folders...")).clicked() {
                                             browse_request = Some((ProfileKind::Sftp, None));
                                         }
                                     });
                                     ui.end_row();
 
-                                    ui.label("User:");
+                                    ui.label(crate::i18n::tr("User:"));
                                     ui.add(
                                         egui::TextEdit::singleline(&mut self.remote_sftp_cfg.user)
                                             .desired_width(220.0)
-                                            .hint_text("Optional (defaults to SSH config User)"),
+                                            .hint_text(crate::i18n::tr("Optional (defaults to SSH config User)")),
                                     );
                                     ui.end_row();
 
-                                    ui.label("Port:");
+                                    ui.label(crate::i18n::tr("Port:"));
                                     let mut port_str = self
                                         .remote_sftp_cfg
                                         .port
@@ -5201,22 +5270,22 @@ impl GViewerApp {
                                     }
                                     ui.end_row();
 
-                                    ui.label("ProxyJump:");
+                                    ui.label(crate::i18n::tr("ProxyJump:"));
                                     ui.add(
                                         egui::TextEdit::singleline(&mut self.remote_sftp_cfg.proxy_jump)
                                             .desired_width(335.0)
-                                            .hint_text("Optional bastion host"),
+                                            .hint_text(crate::i18n::tr("Optional bastion host")),
                                     );
                                     ui.end_row();
 
-                                    ui.label("Identity File:");
+                                    ui.label(crate::i18n::tr("Identity File:"));
                                     ui.horizontal(|ui| {
                                         ui.add(
                                             egui::TextEdit::singleline(&mut self.remote_sftp_cfg.identity_file)
                                                 .desired_width(335.0)
-                                                .hint_text("Optional private key path"),
+                                                .hint_text(crate::i18n::tr("Optional private key path")),
                                         );
-                                        if !self.headless_mode && ui.small_button("Pick...").clicked() {
+                                        if !self.headless_mode && ui.small_button(crate::i18n::tr("Pick...")).clicked() {
                                             if let Some(p) = rfd::FileDialog::new().pick_file() {
                                                 self.remote_sftp_cfg.identity_file = p.to_string_lossy().to_string();
                                             }
@@ -5224,19 +5293,19 @@ impl GViewerApp {
                                     });
                                     ui.end_row();
 
-                                    ui.label("SSH Config (-F):");
+                                    ui.label(crate::i18n::tr("SSH Config (-F):"));
                                     ui.horizontal(|ui| {
                                         if ui
                                             .add(
                                                 egui::TextEdit::singleline(&mut self.remote_sftp_cfg.ssh_config_path)
                                                     .desired_width(335.0)
-                                                    .hint_text("Optional custom SSH config"),
+                                                    .hint_text(crate::i18n::tr("Optional custom SSH config")),
                                             )
                                             .changed()
                                         {
                                             reload_ssh_hosts = true;
                                         }
-                                        if !self.headless_mode && ui.small_button("Pick...").clicked() {
+                                        if !self.headless_mode && ui.small_button(crate::i18n::tr("Pick...")).clicked() {
                                             if let Some(p) = rfd::FileDialog::new().pick_file() {
                                                 self.remote_sftp_cfg.ssh_config_path = p.to_string_lossy().to_string();
                                                 reload_ssh_hosts = true;
@@ -5257,7 +5326,7 @@ impl GViewerApp {
                                 .spacing([8.0, 6.0])
                                 .show(ui, |ui| match kind {
                                     ProfileKind::S3 => {
-                                        ui.label("Folder URI:");
+                                        ui.label(crate::i18n::tr("Folder URI:"));
                                         ui.horizontal(|ui| {
                                             let r = ui.add(
                                                 egui::TextEdit::singleline(&mut cfg.uri)
@@ -5271,17 +5340,17 @@ impl GViewerApp {
                                                     "Folder URI",
                                                 )
                                             });
-                                            if ui.small_button("Browse Folders...").clicked() {
+                                            if ui.small_button(crate::i18n::tr("Browse Folders...")).clicked() {
                                                 browse_request = Some((ProfileKind::S3, None));
                                             }
                                         });
                                         ui.end_row();
 
-                                        ui.label("Endpoint URL:");
+                                        ui.label(crate::i18n::tr("Endpoint URL:"));
                                         let ep_r = ui.add(
                                             egui::TextEdit::singleline(&mut cfg.endpoint)
                                                 .desired_width(420.0)
-                                                .hint_text("Optional (e.g. https://storage.yandexcloud.net or http://127.0.0.1:9000)"),
+                                                .hint_text(crate::i18n::tr("Optional (e.g. https://storage.yandexcloud.net or http://127.0.0.1:9000)")),
                                         );
                                         ep_r.widget_info(|| {
                                             egui::WidgetInfo::labeled(
@@ -5292,7 +5361,7 @@ impl GViewerApp {
                                         });
                                         ui.end_row();
 
-                                        ui.label("Region:");
+                                        ui.label(crate::i18n::tr("Region:"));
                                         let reg_r = ui.add(
                                             egui::TextEdit::singleline(&mut cfg.region)
                                                 .desired_width(240.0)
@@ -5307,7 +5376,7 @@ impl GViewerApp {
                                         });
                                         ui.end_row();
 
-                                        ui.label("Access Key ID:");
+                                        ui.label(crate::i18n::tr("Access Key ID:"));
                                         let ak_r = ui.add(egui::TextEdit::singleline(&mut cfg.access_key_id).desired_width(300.0));
                                         ak_r.widget_info(|| {
                                             egui::WidgetInfo::labeled(
@@ -5321,7 +5390,7 @@ impl GViewerApp {
                                         }
                                         ui.end_row();
 
-                                        ui.label("Secret Key:");
+                                        ui.label(crate::i18n::tr("Secret Key:"));
                                         let sk_r = ui.add(
                                             egui::TextEdit::singleline(&mut cfg.secret_access_key)
                                                 .password(true)
@@ -5340,7 +5409,7 @@ impl GViewerApp {
                                         ui.end_row();
                                     }
                                     ProfileKind::Gcs => {
-                                        ui.label("Folder URI:");
+                                        ui.label(crate::i18n::tr("Folder URI:"));
                                         ui.horizontal(|ui| {
                                             let r = ui.add(
                                                 egui::TextEdit::singleline(&mut cfg.uri)
@@ -5354,17 +5423,17 @@ impl GViewerApp {
                                                     "Folder URI",
                                                 )
                                             });
-                                            if ui.small_button("Browse Folders...").clicked() {
+                                            if ui.small_button(crate::i18n::tr("Browse Folders...")).clicked() {
                                                 browse_request = Some((ProfileKind::Gcs, None));
                                             }
                                         });
                                         ui.end_row();
 
-                                        ui.label("Endpoint URL:");
+                                        ui.label(crate::i18n::tr("Endpoint URL:"));
                                         let ep_r = ui.add(
                                             egui::TextEdit::singleline(&mut cfg.endpoint)
                                                 .desired_width(420.0)
-                                                .hint_text("Optional custom/emulator host (e.g. http://127.0.0.1:4443)"),
+                                                .hint_text(crate::i18n::tr("Optional custom/emulator host (e.g. http://127.0.0.1:4443)")),
                                         );
                                         ep_r.widget_info(|| {
                                             egui::WidgetInfo::labeled(
@@ -5375,20 +5444,20 @@ impl GViewerApp {
                                         });
                                         ui.end_row();
 
-                                        ui.label("Service Account JSON:");
+                                        ui.label(crate::i18n::tr("Service Account JSON:"));
                                         ui.horizontal(|ui| {
                                             if ui
                                                 .add(
                                                     egui::TextEdit::singleline(&mut cfg.service_account_path)
                                                         .desired_width(320.0)
-                                                        .hint_text("Optional Service Account JSON path"),
+                                                        .hint_text(crate::i18n::tr("Optional Service Account JSON path")),
                                                 )
                                                 .changed()
                                                 && !cfg.service_account_path.trim().is_empty()
                                             {
                                                 cfg.skip_signature = false;
                                             }
-                                            if !self.headless_mode && ui.small_button("Pick...").clicked() {
+                                            if !self.headless_mode && ui.small_button(crate::i18n::tr("Pick...")).clicked() {
                                                 if let Some(p) = rfd::FileDialog::new()
                                                     .add_filter("JSON Key", &["json"])
                                                     .pick_file()
@@ -5403,7 +5472,7 @@ impl GViewerApp {
                                         ui.end_row();
                                     }
                                     ProfileKind::Http => {
-                                        ui.label("Folder URL:");
+                                        ui.label(crate::i18n::tr("Folder URL:"));
                                         ui.add(
                                             egui::TextEdit::singleline(&mut cfg.uri)
                                                 .desired_width(420.0)
@@ -5417,7 +5486,7 @@ impl GViewerApp {
                             ui.horizontal_wrapped(|ui| {
                                 if kind != ProfileKind::Http
                                     && ui
-                                        .checkbox(&mut cfg.skip_signature, "Anonymous (skip signing)")
+                                        .checkbox(&mut cfg.skip_signature, tr("Anonymous (skip signing)"))
                                         .changed()
                                     && cfg.skip_signature
                                 {
@@ -5425,9 +5494,9 @@ impl GViewerApp {
                                     cfg.secret_access_key.clear();
                                     cfg.service_account_path.clear();
                                 }
-                                ui.checkbox(&mut cfg.allow_http, "Allow HTTP");
+                                ui.checkbox(&mut cfg.allow_http, crate::i18n::tr("Allow HTTP"));
                                 if kind == ProfileKind::S3 {
-                                    ui.checkbox(&mut cfg.virtual_hosted_style, "Virtual-hosted S3");
+                                    ui.checkbox(&mut cfg.virtual_hosted_style, crate::i18n::tr("Virtual-hosted S3"));
                                 }
                             });
                         }
@@ -5439,26 +5508,26 @@ impl GViewerApp {
                             .data(|d| d.get_temp(save_id))
                             .unwrap_or(true);
                         ui.horizontal_wrapped(|ui| {
-                            ui.checkbox(&mut save_prof, "Save profile");
+                            ui.checkbox(&mut save_prof, crate::i18n::tr("Save profile"));
                             ui.ctx().data_mut(|d| d.insert_temp(save_id, save_prof));
-                            if ui.button("Connect / Open Folder").clicked() {
+                            if ui.button(crate::i18n::tr("Connect / Open Folder")).clicked() {
                                 if save_prof {
                                     save_action = Some((kind, true, false));
                                 } else {
                                     open_action = Some(kind);
                                 }
                             }
-                            if kind != ProfileKind::Http && ui.button("Browse Folders...").clicked() {
+                            if kind != ProfileKind::Http && ui.button(crate::i18n::tr("Browse Folders...")).clicked() {
                                 if save_prof {
                                     save_action = Some((kind, false, true));
                                 } else {
                                     browse_request = Some((kind, None));
                                 }
                             }
-                            if save_prof && ui.button("Save Profile").clicked() {
+                            if save_prof && ui.button(crate::i18n::tr("Save Profile")).clicked() {
                                 save_action = Some((kind, false, false));
                             }
-                            if ui.button("Clear").clicked() {
+                            if ui.button(crate::i18n::tr("Clear")).clicked() {
                                 clear_action = Some(kind);
                             }
                         });
@@ -5481,10 +5550,10 @@ impl GViewerApp {
                             {
                                 browse_request = Some((kind, Some(self.remote_browser_uri.clone())));
                             }
-                            if ui.small_button("Go").clicked() {
+                            if ui.small_button(crate::i18n::tr("Go")).clicked() {
                                 browse_request = Some((kind, Some(self.remote_browser_uri.clone())));
                             }
-                            if ui.small_button("Refresh").clicked() {
+                            if ui.small_button(crate::i18n::tr("Refresh")).clicked() {
                                 browse_request = Some((kind, Some(self.remote_browser_uri.clone())));
                             }
                             let parent_loc = if kind == ProfileKind::Sftp {
@@ -5527,7 +5596,7 @@ impl GViewerApp {
                                 None
                             };
                             if let Some(parent_u) = parent_loc {
-                                if ui.small_button("Up").clicked() {
+                                if ui.small_button(crate::i18n::tr("Up")).clicked() {
                                     browse_request = Some((kind, Some(parent_u)));
                                 }
                             }
@@ -5537,7 +5606,7 @@ impl GViewerApp {
                         if self.remote_browser_loading {
                             ui.horizontal(|ui| {
                                 ui.spinner();
-                                ui.label("Listing remote directory...");
+                                ui.label(crate::i18n::tr("Listing remote directory..."));
                             });
                         } else if let Some(ref berr) = self.remote_browser_error {
                             ui.label(RichText::new(berr).color(Color32::from_rgb(190, 40, 40)).size(11.0));
@@ -5548,7 +5617,7 @@ impl GViewerApp {
                                 .show(ui, |ui| {
                                     if self.remote_browser_entries.is_empty() {
                                         ui.label(
-                                            RichText::new("No subdirectories or supported datasets found here.")
+                                            RichText::new(crate::i18n::tr("No subdirectories or supported datasets found here."))
                                                 .size(11.0)
                                                 .color(pal.text_muted),
                                         );
@@ -5586,7 +5655,7 @@ impl GViewerApp {
                         }
                         ui.separator();
                         ui.horizontal(|ui| {
-                            if ui.button("Open Folder").clicked() {
+                            if ui.button(crate::i18n::tr("Open Folder")).clicked() {
                                 match kind {
                                     ProfileKind::Sftp => {
                                         self.remote_sftp_cfg.remote_path = self.remote_browser_uri.clone();
@@ -5603,7 +5672,7 @@ impl GViewerApp {
                                 }
                                 open_action = Some(kind);
                             }
-                            if ui.button("Configure Connection...").clicked() {
+                            if ui.button(crate::i18n::tr("Configure Connection...")).clicked() {
                                 next_step = Some(RemotePaletteStep::Configure(kind));
                             }
                         });
@@ -5624,15 +5693,15 @@ impl GViewerApp {
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(format!("Scanning & opening ({fg_open_jobs} job(s))..."));
-                        if ui.small_button("Cancel Jobs").clicked() {
+                        ui.label(i18n::tr_scanning_opening(fg_open_jobs));
+                        if ui.small_button(crate::i18n::tr("Cancel Jobs")).clicked() {
                             for (_, replace_proj, j) in &self.open_jobs {
                                 if *replace_proj {
                                     j.cancel.cancel();
                                 }
                             }
                             self.open_jobs.retain(|(_, replace_proj, _)| !*replace_proj);
-                            self.status_msg = "Cancelled remote folder scan.".to_string();
+                            self.status_msg = tr("Cancelled remote folder scan.").to_string();
                         }
                     });
                 }
@@ -6171,7 +6240,13 @@ impl GViewerApp {
                 } else if ev.id == mac_menu.cache_id {
                     self.show_cache_window = true;
                 } else if ev.id == mac_menu.help_id {
-                    ctx.open_url(egui::OpenUrl::new_tab(DOCS_URL));
+                    ctx.open_url(egui::OpenUrl::new_tab(self.docs_url()));
+                } else if ev.id == mac_menu.lang_en_id {
+                    self.set_language(Language::En);
+                } else if ev.id == mac_menu.lang_isv_id {
+                    self.set_language(Language::Isv);
+                } else if ev.id == mac_menu.lang_zh_id {
+                    self.set_language(Language::ZhCn);
                 } else if ev.id == mac_menu.reset_config_id {
                     self.confirm_reset_config = true;
                 } else if ev.id == mac_menu.cmap_rwb_id {
@@ -6251,26 +6326,26 @@ impl GViewerApp {
                 .exact_height(24.0)
                 .show(ctx, |ui| {
                     egui::menu::bar(ui, |ui| {
-                        ui.menu_button("File", |ui| {
-                            if ui.button("Open Local Folder... (Ctrl+O)").clicked() {
+                        ui.menu_button(crate::i18n::tr("File"), |ui| {
+                            if ui.button(crate::i18n::tr("Open Local Folder... (Ctrl+O)")).clicked() {
                                 if !self.headless_mode {
                                     self.open_folder_dialog();
                                 }
                                 ui.close_menu();
                             }
-                            if ui.button("Connect to Remote... (Ctrl+Shift+O)").clicked() {
+                            if ui.button(crate::i18n::tr("Connect to Remote... (Ctrl+Shift+O)")).clicked() {
                                 self.open_remote_palette(RemotePaletteStep::Connect);
                                 ui.close_menu();
                             }
                             if self.is_remote_connected()
-                                && ui.button("Close Remote Connection").clicked()
+                                && ui.button(crate::i18n::tr("Close Remote Connection")).clicked()
                             {
                                 self.close_remote_connection();
                                 ui.close_menu();
                             }
                         });
-                        ui.menu_button("View", |ui| {
-                            ui.menu_button("Operations", |ui| {
+                        ui.menu_button(crate::i18n::tr("View"), |ui| {
+                            ui.menu_button(crate::i18n::tr("Operations"), |ui| {
                                 for (lbl, cm) in [
                                     ("Colormap: Red-White-Blue", Colormap::RedWhiteBlue),
                                     ("Colormap: Blue-White-Red", Colormap::BlueWhiteRed),
@@ -6282,20 +6357,20 @@ impl GViewerApp {
                                     ("Colormap: Inferno", Colormap::Inferno),
                                     ("Colormap: Plasma", Colormap::Plasma),
                                 ] {
-                                    if ui.button(lbl).clicked() {
+                                    if ui.button(tr(lbl)).clicked() {
                                         self.set_active_colormap(cm);
                                         ui.close_menu();
                                     }
                                 }
                                 ui.separator();
-                                if ui.button("Toggle Header Plot").clicked() {
+                                if ui.button(crate::i18n::tr("Toggle Header Plot")).clicked() {
                                     let wid = self.active_win_id;
                                     if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
                                         w.state_2d.show_header_plot = !w.state_2d.show_header_plot;
                                     }
                                     ui.close_menu();
                                 }
-                                if ui.button("Toggle Wiggle (W)").clicked() {
+                                if ui.button(crate::i18n::tr("Toggle Wiggle (W)")).clicked() {
                                     let wid = self.active_win_id;
                                     if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
                                         if let Some(item) = w.items.iter_mut().find(|it| it.visible) {
@@ -6305,7 +6380,7 @@ impl GViewerApp {
                                     }
                                     ui.close_menu();
                                 }
-                                if ui.button("Toggle Color").clicked() {
+                                if ui.button(crate::i18n::tr("Toggle Color")).clicked() {
                                     let wid = self.active_win_id;
                                     if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
                                         if let Some(item) = w.items.iter_mut().find(|it| it.visible) {
@@ -6315,14 +6390,14 @@ impl GViewerApp {
                                     }
                                     ui.close_menu();
                                 }
-                                if ui.button("Toggle Z-Lines").clicked() {
+                                if ui.button(crate::i18n::tr("Toggle Z-Lines")).clicked() {
                                     let wid = self.active_win_id;
                                     if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
                                         w.state_2d.show_timelines = !w.state_2d.show_timelines;
                                     }
                                     ui.close_menu();
                                 }
-                                if ui.button("Toggle Reversed Polarity").clicked() {
+                                if ui.button(crate::i18n::tr("Toggle Reversed Polarity")).clicked() {
                                     let wid = self.active_win_id;
                                     if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
                                         if let Some(item) = w.items.iter_mut().find(|it| it.visible) {
@@ -6333,21 +6408,21 @@ impl GViewerApp {
                                     ui.close_menu();
                                 }
                                 ui.separator();
-                                if ui.button("Toggle 3D Cube Box").clicked() {
+                                if ui.button(crate::i18n::tr("Toggle 3D Cube Box")).clicked() {
                                     let wid = self.active_win_id;
                                     if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
                                         w.state_3d.show_box = !w.state_3d.show_box;
                                     }
                                     ui.close_menu();
                                 }
-                                if ui.button("Toggle 3D Cutaway").clicked() {
+                                if ui.button(crate::i18n::tr("Toggle 3D Cutaway")).clicked() {
                                     let wid = self.active_win_id;
                                     if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
                                         w.state_3d.cutaway_mode = !w.state_3d.cutaway_mode;
                                     }
                                     ui.close_menu();
                                 }
-                                if ui.button("Toggle 3D Cut Plane").clicked() {
+                                if ui.button(crate::i18n::tr("Toggle 3D Cut Plane")).clicked() {
                                     let wid = self.active_win_id;
                                     if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
                                         w.state_3d.show_cut = !w.state_3d.show_cut;
@@ -6356,17 +6431,27 @@ impl GViewerApp {
                                 }
                             });
                             ui.separator();
-                            if ui.button("Toggle Project Objects").clicked() {
+                            ui.menu_button(tr("Language"), |ui| {
+                                for lang in Language::ALL {
+                                    let selected = self.language == lang;
+                                    if ui.selectable_label(selected, lang.native_name()).clicked() {
+                                        self.set_language(lang);
+                                        ui.close_menu();
+                                    }
+                                }
+                            });
+                            ui.separator();
+                            if ui.button(tr("Toggle Project Objects")).clicked() {
                                 self.show_sidebar = !self.show_sidebar;
                                 ui.close_menu();
                             }
-                            if ui.button("Reset Saved Layout...").clicked() {
+                            if ui.button(tr("Reset Saved Layout...")).clicked() {
                                 self.confirm_reset_config = true;
                                 ui.close_menu();
                             }
                         });
-                        ui.menu_button("Tools", |ui| {
-                            if ui.button("4D Animation...").clicked() {
+                        ui.menu_button(tr("Tools"), |ui| {
+                            if ui.button(tr("4D Animation...")).clicked() {
                                 self.anim_builder_editing = None;
                                 self.anim_builder_name = format!("Anim_{}", self.series_4d.len() + 1);
                                 self.anim_builder_frames.clear();
@@ -6374,22 +6459,22 @@ impl GViewerApp {
                                 self.show_anim_builder = true;
                                 ui.close_menu();
                             }
-                            if ui.button("Difference / Norm...").clicked() {
+                            if ui.button(tr("Difference / Norm...")).clicked() {
                                 self.show_diff_window = true;
                                 ui.close_menu();
                             }
                             ui.separator();
-                            if ui.button("Cache & Storage...").clicked() {
+                            if ui.button(tr("Cache & Storage...")).clicked() {
                                 self.show_cache_window = true;
                                 ui.close_menu();
                             }
                         });
-                        ui.menu_button("Help", |ui| {
-                            if ui.button("Documentation").clicked() {
-                                ctx.open_url(egui::OpenUrl::new_tab(DOCS_URL));
+                        ui.menu_button(tr("Help"), |ui| {
+                            if ui.button(tr("Documentation")).clicked() {
+                                ctx.open_url(egui::OpenUrl::new_tab(self.docs_url()));
                                 ui.close_menu();
                             }
-                            if ui.button("About Simple Seismic Viewer").clicked() {
+                            if ui.button(tr("About Simple Seismic Viewer")).clicked() {
                                 self.show_about = true;
                                 ui.close_menu();
                             }
@@ -6439,7 +6524,7 @@ impl GViewerApp {
                                     FontId::proportional(11.0),
                                     tc,
                                 );
-                                let ws_lbl = format!("Workspace {}", wi + 1);
+                                let ws_lbl = i18n::tr_workspace(wi + 1);
                                 resp.widget_info(|| {
                                     egui::WidgetInfo::labeled(
                                         egui::WidgetType::Button,
@@ -6479,7 +6564,7 @@ impl GViewerApp {
                         18.0,
                         hdr_fg,
                     );
-                    let hdr_hover = match self
+                    let hdr_hover = tr(match self
                         .selected_proj_vol
                         .and_then(|vi| self.volumes.get(vi))
                         .or_else(|| self.volumes.first())
@@ -6497,7 +6582,7 @@ impl GViewerApp {
                         Some(DatasetKind::Derived) => {
                             "Derived Volume Structure & Trace Values (Cmd+4)"
                         }
-                    };
+                    });
                     hdr_resp.widget_info(|| {
                         egui::WidgetInfo::labeled(
                             egui::WidgetType::Button,
@@ -6535,7 +6620,7 @@ impl GViewerApp {
                         )
                     });
                     if sb_resp
-                        .on_hover_text("Toggle Project Objects (Cmd+\\ / Shift+F11)")
+                        .on_hover_text(crate::i18n::tr("Toggle Project Objects (Cmd+\\ / Shift+F11)"))
                         .clicked()
                     {
                         self.show_sidebar = !self.show_sidebar;
@@ -6572,7 +6657,7 @@ impl GViewerApp {
                             )
                         });
                         if gear_resp
-                            .on_hover_text("Cache & Storage / Settings")
+                            .on_hover_text(crate::i18n::tr("Cache & Storage / Settings"))
                             .clicked()
                         {
                             self.show_cache_window = !self.show_cache_window;
@@ -6601,14 +6686,14 @@ impl GViewerApp {
                         .rounding(4.0)
                         .inner_margin(egui::Margin::symmetric(6.0, 4.0))
                         .show(ui, |ui| {
-                            ui.add(egui::TextEdit::singleline(&mut self.search_query).frame(false).hint_text("Search..."));
+                            ui.add(egui::TextEdit::singleline(&mut self.search_query).frame(false).hint_text(crate::i18n::tr("Search...")));
                         });
                     ui.add_space(8.0);
 
                     ui.horizontal(|ui| {
                         let (badge_rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), egui::Sense::hover());
                         ui.painter().rect_filled(badge_rect, 2.5, Color32::from_rgb(242, 169, 44));
-                        ui.label(RichText::new("Project Objects").strong().size(12.0).color(pal.text_primary));
+                        ui.label(RichText::new(crate::i18n::tr("Project Objects")).strong().size(12.0).color(pal.text_primary));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if self.watched_folder.is_some()
                                 || self.watched_remote_cfg.is_some()
@@ -6622,7 +6707,7 @@ impl GViewerApp {
                                     Color32::TRANSPARENT,
                                     pal.btn_bg,
                                     pal.text_primary,
-                                    "Re-scan opened local or remote folder for new datasets",
+                                    tr("Re-scan opened local or remote folder for new datasets"),
                                 )
                                 .clicked()
                                 {
@@ -6652,21 +6737,22 @@ impl GViewerApp {
                             );
                             ui.add_space(4.0);
                             ui.label(
-                                RichText::new("No folder opened")
+                                RichText::new(crate::i18n::tr("No folder opened"))
                                     .strong()
                                     .size(12.0)
                                     .color(pal.text_primary),
                             );
                             ui.label(
-                                RichText::new("Open a local or remote folder, or drop a folder onto the window.")
+                                RichText::new(crate::i18n::tr("Open a local or remote folder, or drop a folder onto the window."))
                                     .size(10.5)
                                     .color(pal.text_muted),
                             );
                             ui.add_space(8.0);
                             if ui
                                 .button(format!(
-                                    "{} Open Local Folder...",
-                                    egui_phosphor::regular::FOLDER_OPEN
+                                    "{} {}",
+                                    egui_phosphor::regular::FOLDER_OPEN,
+                                    tr("Open Local Folder...")
                                 ))
                                 .clicked()
                                 && !self.headless_mode
@@ -6675,8 +6761,9 @@ impl GViewerApp {
                             }
                             if ui
                                 .button(format!(
-                                    "{} Connect to Remote...",
-                                    egui_phosphor::regular::PLUGS_CONNECTED
+                                    "{} {}",
+                                    egui_phosphor::regular::PLUGS_CONNECTED,
+                                    tr("Connect to Remote...")
                                 ))
                                 .clicked()
                             {
@@ -6707,7 +6794,7 @@ impl GViewerApp {
                         };
 
                         if !self.series_4d.is_empty() {
-                            draw_section_divider(ui, &format!("4D Animations ({})", self.series_4d.len()));
+                            draw_section_divider(ui, &i18n::tr_4d_animations_header(self.series_4d.len()));
                             let series_snapshot = self.series_4d.clone();
                             let mut add_series_to_active: Option<Series4D> = None;
                             let mut edit_series_req: Option<Series4D> = None;
@@ -6731,7 +6818,7 @@ impl GViewerApp {
                                             pal.btn_bg,
                                             pal.active_bg,
                                             pal.text_primary,
-                                            "Open 4D animation in active window",
+                                            tr("Open 4D animation in active window"),
                                         )
                                         .clicked()
                                         {
@@ -6760,7 +6847,7 @@ impl GViewerApp {
                                         if drag_resp.hovered() {
                                             ctx.set_cursor_icon(egui::CursorIcon::Grab);
                                         }
-                                        drag_resp.on_hover_text("Drag 4D animation onto any viewport window");
+                                        drag_resp.on_hover_text(crate::i18n::tr("Drag 4D animation onto any viewport window"));
 
                                         if icon_btn(
                                             ui,
@@ -6770,7 +6857,7 @@ impl GViewerApp {
                                             pal.btn_bg,
                                             pal.active_bg,
                                             pal.text_primary,
-                                            "Edit 4D animation",
+                                            tr("Edit 4D animation"),
                                         )
                                         .clicked()
                                         {
@@ -6780,7 +6867,7 @@ impl GViewerApp {
                                 });
                                 ui.indent(("series_frames_list", &s.name), |ui| {
                                     egui::CollapsingHeader::new(
-                                        RichText::new(format!("{} frames", s.frames.len())).size(10.0).color(pal.text_muted),
+                                        RichText::new(i18n::tr_n_frames(s.frames.len())).size(10.0).color(pal.text_muted),
                                     )
                                     .id_salt(("series_collapse", &s.name))
                                     .default_open(false)
@@ -6894,7 +6981,7 @@ impl GViewerApp {
                                         if drag_resp.hovered() {
                                             ctx.set_cursor_icon(egui::CursorIcon::Grab);
                                         }
-                                        drag_resp.on_hover_text("Click to inspect Headers/Structure, or drag onto any window");
+                                        drag_resp.on_hover_text(crate::i18n::tr("Click to inspect Headers/Structure, or drag onto any window"));
 
                                         if is_link {
                                             let sym_lbl = ui.label(
@@ -6943,7 +7030,7 @@ impl GViewerApp {
                                                         .color(Color32::from_rgb(190, 110, 0)),
                                                 )
                                                 .on_hover_text(
-                                                    "Geometry not recognized — open Headers / Structure to check header bytes",
+                                                    crate::i18n::tr("Geometry not recognized — open Headers / Structure to check header bytes"),
                                                 );
                                             }
                                         }
@@ -6959,18 +7046,18 @@ impl GViewerApp {
         // Floating Tools -> Difference / Norm window
         if self.show_diff_window {
             let mut open = self.show_diff_window;
-            egui::Window::new("Tools — Difference / Per-Trace Norm")
+            egui::Window::new(crate::i18n::tr("Tools — Difference / Per-Trace Norm"))
                 .fade_out(false)
                 .open(&mut open)
                 .resizable(true)
                 .show(ctx, |ui| {
                     if self.volumes.len() < 2 {
-                        ui.label("Load at least 2 datasets to compute a difference or norm.");
+                        ui.label(crate::i18n::tr("Load at least 2 datasets to compute a difference or norm."));
                     } else {
                         let idx_a = self.diff_a.min(self.volumes.len() - 1);
                         let idx_b = self.diff_b.min(self.volumes.len() - 1);
                         egui::Grid::new("diff_norm_grid").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
-                            ui.label("Mode:");
+                            ui.label(crate::i18n::tr("Mode:"));
                             egui::ComboBox::from_id_salt("diff_metric_win_combo")
                                 .selected_text(self.diff_metric.label())
                                 .width(180.0)
@@ -6981,7 +7068,7 @@ impl GViewerApp {
                                 });
                             ui.end_row();
 
-                            ui.label("Object A:");
+                            ui.label(crate::i18n::tr("Object A:"));
                             egui::ComboBox::from_id_salt("diff_a_win_combo")
                                 .selected_text(&self.volumes[idx_a].name)
                                 .width(180.0)
@@ -6992,7 +7079,7 @@ impl GViewerApp {
                                 });
                             ui.end_row();
 
-                            ui.label("Object B:");
+                            ui.label(crate::i18n::tr("Object B:"));
                             egui::ComboBox::from_id_salt("diff_b_win_combo")
                                 .selected_text(&self.volumes[idx_b].name)
                                 .width(180.0)
@@ -7003,7 +7090,7 @@ impl GViewerApp {
                                 });
                             ui.end_row();
 
-                            ui.label("Name:");
+                            ui.label(crate::i18n::tr("Name:"));
                             ui.add(egui::TextEdit::singleline(&mut self.diff_name).desired_width(180.0).hint_text("Diff_1"));
                             ui.end_row();
                         });
@@ -7015,7 +7102,7 @@ impl GViewerApp {
                         ui.add_space(4.0);
                         if same_vol {
                             ui.label(
-                                RichText::new("Select two different datasets for Object A and Object B.")
+                                RichText::new(crate::i18n::tr("Select two different datasets for Object A and Object B."))
                                     .size(11.0)
                                     .color(Color32::from_rgb(190, 75, 20)),
                             );
@@ -7033,7 +7120,7 @@ impl GViewerApp {
                         if ui
                             .add_enabled(
                                 !same_vol && !dim_mismatch,
-                                egui::Button::new("Create Temporary Diff Object"),
+                                egui::Button::new(crate::i18n::tr("Create Temporary Diff Object")),
                             )
                             .clicked()
                         {
@@ -7047,16 +7134,32 @@ impl GViewerApp {
         // Floating Tools -> Cache & Storage window
         if self.show_cache_window {
             let mut open = self.show_cache_window;
-            egui::Window::new("Tools — Cache & Storage")
+            let mut next_lang: Option<Language> = None;
+            egui::Window::new(tr("Tools — Cache & Storage"))
                 .fade_out(false)
                 .open(&mut open)
-                .default_size([520.0, 400.0])
+                .default_size([520.0, 440.0])
                 .resizable(true)
                 .show(ctx, |ui| {
                     let stats = self.cache_manager.stats();
                     let active_io = self.scheduler.active_requests();
 
-                    ui.label(RichText::new("Local I/O Backend (for newly opened files)").strong().size(12.5));
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(tr("Interface Language")).strong().size(12.5));
+                        let mut cur_lang = self.language;
+                        egui::ComboBox::from_id_salt("settings_lang_combo")
+                            .selected_text(cur_lang.native_name())
+                            .show_ui(ui, |ui| {
+                                for lang in Language::ALL {
+                                    if ui.selectable_value(&mut cur_lang, lang, lang.native_name()).changed() {
+                                        next_lang = Some(lang);
+                                    }
+                                }
+                            });
+                    });
+                    ui.separator();
+
+                    ui.label(RichText::new(tr("Local I/O Backend (for newly opened files)")).strong().size(12.5));
                     ui.horizontal(|ui| {
                         for mode in LocalIoMode::ALL {
                             ui.radio_value(&mut self.local_io_mode, mode, mode.label());
@@ -7064,19 +7167,13 @@ impl GViewerApp {
                     });
                     ui.separator();
 
-                    ui.label(RichText::new("Two-Tier LRU Cache").strong().size(12.5));
+                    ui.label(RichText::new(crate::i18n::tr("Two-Tier LRU Cache")).strong().size(12.5));
                     let ram_used_mb = stats.ram_used_bytes as f32 / (1024.0 * 1024.0);
                     let ram_budget_f = (stats.ram_budget_bytes as f32 / (1024.0 * 1024.0)).max(1.0);
                     ui.horizontal(|ui| {
-                        ui.label(format!(
-                            "RAM LRU: {:.1} / {:.0} MB ({} slices, hit {:.1}%)",
-                            ram_used_mb,
-                            ram_budget_f,
-                            stats.ram_entries,
-                            stats.ram_hit_ratio()
-                        ));
+                        ui.label(i18n::tr_ram_lru(ram_used_mb, ram_budget_f, stats.ram_entries, stats.ram_hit_ratio()));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Clear RAM").clicked() {
+                            if ui.small_button(crate::i18n::tr("Clear RAM")).clicked() {
                                 self.cache_manager.clear_ram();
                                 for ws in &mut self.workspaces {
                                     for w in &mut ws.windows {
@@ -7089,7 +7186,7 @@ impl GViewerApp {
                     });
                     ui.add(egui::ProgressBar::new((ram_used_mb / ram_budget_f).clamp(0.0, 1.0)));
                     if ui
-                        .add(egui::Slider::new(&mut self.ram_budget_mb, 64..=8192).suffix(" MB").text("RAM Budget"))
+                        .add(egui::Slider::new(&mut self.ram_budget_mb, 64..=8192).suffix(" MB").text(crate::i18n::tr("RAM Budget")))
                         .changed()
                     {
                         self.cache_manager.set_ram_budget_mb(self.ram_budget_mb);
@@ -7099,12 +7196,9 @@ impl GViewerApp {
                     let disk_used_mb = stats.disk_used_bytes as f32 / (1024.0 * 1024.0);
                     let disk_budget_f = (stats.disk_budget_bytes as f32 / (1024.0 * 1024.0)).max(1.0);
                     ui.horizontal(|ui| {
-                        ui.label(format!(
-                            "Disk LRU: {:.1} / {:.0} MB ({} entries)",
-                            disk_used_mb, disk_budget_f, stats.disk_entries
-                        ));
+                        ui.label(i18n::tr_disk_lru(disk_used_mb, disk_budget_f, stats.disk_entries));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Clear All").clicked() {
+                            if ui.small_button(crate::i18n::tr("Clear All")).clicked() {
                                 self.cache_manager.clear_all();
                                 for ws in &mut self.workspaces {
                                     for w in &mut ws.windows {
@@ -7113,19 +7207,19 @@ impl GViewerApp {
                                     }
                                 }
                             }
-                            if ui.small_button("Clear Disk").clicked() {
+                            if ui.small_button(crate::i18n::tr("Clear Disk")).clicked() {
                                 self.cache_manager.clear_disk();
                             }
                         });
                     });
                     ui.add(egui::ProgressBar::new((disk_used_mb / disk_budget_f).clamp(0.0, 1.0)));
                     if ui
-                        .add(egui::Slider::new(&mut self.disk_budget_mb, 256..=102_400).suffix(" MB").text("Disk Budget"))
+                        .add(egui::Slider::new(&mut self.disk_budget_mb, 256..=102_400).suffix(" MB").text(crate::i18n::tr("Disk Budget")))
                         .changed()
                     {
                         self.cache_manager.set_disk_budget_mb(self.disk_budget_mb);
                     }
-                    let cache_dir_str = format!("Cache dir: {}", self.cache_manager.disk_cache_dir().display());
+                    let cache_dir_str = i18n::tr_cache_dir(self.cache_manager.disk_cache_dir());
                     ui.add(
                         egui::Label::new(
                             RichText::new(&cache_dir_str)
@@ -7149,27 +7243,29 @@ impl GViewerApp {
                             ))
                             .size(10.5),
                         );
-                        if active_io > 0 && ui.small_button("Cancel All I/O").clicked() {
+                        if active_io > 0 && ui.small_button(crate::i18n::tr("Cancel All I/O")).clicked() {
                             self.scheduler.cancel_all();
                         }
                     });
 
                     ui.separator();
-                    ui.label(RichText::new("Network & Remote I/O").strong().size(12.5));
+                    ui.label(RichText::new(crate::i18n::tr("Network & Remote I/O")).strong().size(12.5));
                     let net = self.network_telemetry.snapshot();
                     let net_mb = net.bytes_downloaded as f32 / (1024.0 * 1024.0);
                     let rate_mb = net.bytes_per_sec as f32 / (1024.0 * 1024.0);
                     ui.horizontal(|ui| {
-                        ui.label(format!(
-                            "Downloaded: {net_mb:.2} MB  |  Rate: {rate_mb:.2} MB/s  |  Requests: {} (active: {})",
-                            net.requests_total, net.requests_active
+                        ui.label(i18n::tr_net_stats(
+                            net_mb,
+                            rate_mb,
+                            net.requests_total,
+                            net.requests_active,
                         ));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Reset Net Stats").clicked() {
+                            if ui.small_button(crate::i18n::tr("Reset Net Stats")).clicked() {
                                 self.network_telemetry.reset();
                             }
                             if (active_io > 0 || !self.open_jobs.is_empty())
-                                && ui.small_button("Cancel In-Flight").clicked()
+                                && ui.small_button(crate::i18n::tr("Cancel In-Flight")).clicked()
                             {
                                 self.scheduler.cancel_all();
                                 for (_, _, j) in &self.open_jobs {
@@ -7181,13 +7277,13 @@ impl GViewerApp {
                     });
 
                     ui.separator();
-                    ui.heading("Loaded Volumes & Geometry Index");
+                    ui.heading(crate::i18n::tr("Loaded Volumes & Geometry Index"));
                     egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
                         egui::Grid::new("cache_vols_grid").striped(true).num_columns(4).show(ui, |ui| {
-                            ui.strong("Volume");
-                            ui.strong("Backend");
-                            ui.strong("Geometry");
-                            ui.strong("Index");
+                            ui.strong(crate::i18n::tr("Volume"));
+                            ui.strong(crate::i18n::tr("Backend"));
+                            ui.strong(crate::i18n::tr("Geometry"));
+                            ui.strong(crate::i18n::tr("Index"));
                             ui.end_row();
                             let mut start_idx_for: Option<usize> = None;
                             let mut cancel_idx_for: Option<u64> = None;
@@ -7198,7 +7294,7 @@ impl GViewerApp {
                                 if let Some(job) = self.index_jobs.get(&vid) {
                                     let p = job.progress_permille.load(Ordering::Relaxed) as f32 / 1000.0;
                                     ui.add(egui::ProgressBar::new(p).desired_width(110.0).text(format!("{:.0}%", p * 100.0)));
-                                    if ui.small_button("Cancel").clicked() {
+                                    if ui.small_button(crate::i18n::tr("Cancel")).clicked() {
                                         cancel_idx_for = Some(vid);
                                     }
                                 } else {
@@ -7206,7 +7302,7 @@ impl GViewerApp {
                                     if vol.source.supports_full_index()
                                         && vol.geometry_status() != GeometryStatus::IndexedExact
                                     {
-                                        if ui.small_button("Build .idx").clicked() {
+                                        if ui.small_button(crate::i18n::tr("Build .idx")).clicked() {
                                             start_idx_for = Some(vi);
                                         }
                                     } else {
@@ -7230,6 +7326,9 @@ impl GViewerApp {
                     });
                 });
             self.show_cache_window = open;
+            if let Some(lang) = next_lang {
+                self.set_language(lang);
+            }
         }
 
         // VS Code Remote-SSH style Command Palette & Remote Folder Browser
@@ -7239,7 +7338,7 @@ impl GViewerApp {
         if let Some(vi) = self.nd_filter_vol_idx {
             if vi < self.volumes.len() {
                 let mut open = true;
-                let title = format!("Header Filters — {}", self.volumes[vi].name);
+                let title = i18n::tr_header_filters_title(&self.volumes[vi].name);
                 let mut changed = false;
                 egui::Window::new(title)
                     .fade_out(false)
@@ -7269,8 +7368,8 @@ impl GViewerApp {
             let mut open = self.show_anim_builder;
             let mut close_now = false;
             let win_title = match &self.anim_builder_editing {
-                Some(orig) => format!("Edit 4D Animation — {orig}"),
-                None => "New 4D Animation".to_string(),
+                Some(orig) => i18n::tr_edit_4d_title(orig),
+                None => tr("New 4D Animation").to_string(),
             };
             egui::Window::new(win_title)
                 .id(egui::Id::new("anim_4d_editor_window"))
@@ -7281,7 +7380,7 @@ impl GViewerApp {
                 .resizable(true)
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label("Animation Name:");
+                        ui.label(crate::i18n::tr("Animation Name:"));
                         ui.add(
                             egui::TextEdit::singleline(&mut self.anim_builder_name)
                                 .desired_width(240.0)
@@ -7291,9 +7390,9 @@ impl GViewerApp {
                     ui.separator();
 
                     if self.volumes.is_empty() {
-                        ui.label("No open SEG-Y files. Open or drop SEG-Y files first.");
+                        ui.label(crate::i18n::tr("No open SEG-Y files. Open or drop SEG-Y files first."));
                         ui.add_space(8.0);
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(crate::i18n::tr("Cancel")).clicked() {
                             close_now = true;
                         }
                     } else {
@@ -7309,13 +7408,13 @@ impl GViewerApp {
 
                         ui.columns(2, |cols| {
                             cols[0].horizontal_wrapped(|ui| {
-                                ui.strong(format!("Open Files ({}/{})", matching_vols.len(), self.volumes.len()));
-                                if ui.small_button("Add All").on_hover_text("Append matching open files in current list order").clicked() {
+                                ui.strong(i18n::tr_open_files(matching_vols.len(), self.volumes.len()));
+                                if ui.small_button(crate::i18n::tr("Add All")).on_hover_text(crate::i18n::tr("Append matching open files in current list order")).clicked() {
                                     for (_, name, _, _) in &matching_vols {
                                         self.anim_builder_frames.push(name.clone());
                                     }
                                 }
-                                if ui.small_button("Add Sorted (A-Z)").on_hover_text("Append matching open files sorted naturally").clicked() {
+                                if ui.small_button(crate::i18n::tr("Add Sorted (A-Z)")).on_hover_text(crate::i18n::tr("Append matching open files sorted naturally")).clicked() {
                                     let mut names: Vec<String> = matching_vols.iter().map(|(_, n, _, _)| n.clone()).collect();
                                     names.sort_by(|a, b| Series4D::natural_cmp(a, b));
                                     self.anim_builder_frames.extend(names);
@@ -7324,7 +7423,7 @@ impl GViewerApp {
                             cols[0].add(
                                 egui::TextEdit::singleline(&mut self.anim_builder_search)
                                     .desired_width(f32::INFINITY)
-                                    .hint_text("Filter files..."),
+                                    .hint_text(crate::i18n::tr("Filter files...")),
                             );
                             cols[0].separator();
                             let left_h = (col_h - 24.0).max(96.0);
@@ -7336,7 +7435,7 @@ impl GViewerApp {
                                 .show(&mut cols[0], |ui| {
                                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                                     if matching_vols.is_empty() {
-                                        ui.label(RichText::new("No files match filter.").size(10.5).color(pal.text_muted));
+                                        ui.label(RichText::new(crate::i18n::tr("No files match filter.")).size(10.5).color(pal.text_muted));
                                     } else {
                                         for (_, vname, is_3d, accent) in &matching_vols {
                                             ui.horizontal(|ui| {
@@ -7348,7 +7447,7 @@ impl GViewerApp {
                                                     pal.btn_bg,
                                                     pal.active_bg,
                                                     pal.text_primary,
-                                                    "Append as next frame",
+                                                    tr("Append as next frame"),
                                                 )
                                                 .clicked()
                                                 {
@@ -7364,15 +7463,15 @@ impl GViewerApp {
                                 });
 
                             cols[1].horizontal_wrapped(|ui| {
-                                ui.strong(format!("Frames ({})", self.anim_builder_frames.len()));
+                                ui.strong(i18n::tr_frames(self.anim_builder_frames.len()));
                                 if !self.anim_builder_frames.is_empty() {
-                                    if ui.small_button("Sort A-Z").on_hover_text("Sort selected frames naturally").clicked() {
+                                    if ui.small_button(crate::i18n::tr("Sort A-Z")).on_hover_text(crate::i18n::tr("Sort selected frames naturally")).clicked() {
                                         self.anim_builder_frames.sort_by(|a, b| Series4D::natural_cmp(a, b));
                                     }
-                                    if ui.small_button("Reverse").clicked() {
+                                    if ui.small_button(crate::i18n::tr("Reverse")).clicked() {
                                         self.anim_builder_frames.reverse();
                                     }
-                                    if ui.small_button("Clear").clicked() {
+                                    if ui.small_button(crate::i18n::tr("Clear")).clicked() {
                                         self.anim_builder_frames.clear();
                                     }
                                 }
@@ -7386,7 +7485,7 @@ impl GViewerApp {
                                 .show(&mut cols[1], |ui| {
                                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                                     if self.anim_builder_frames.is_empty() {
-                                        ui.label(RichText::new("Click + on open files to assemble frames in order.").size(10.5).color(pal.text_muted));
+                                        ui.label(RichText::new(crate::i18n::tr("Click + on open files to assemble frames in order.")).size(10.5).color(pal.text_muted));
                                     } else {
                                         let mut move_up: Option<usize> = None;
                                         let mut move_dn: Option<usize> = None;
@@ -7416,7 +7515,7 @@ impl GViewerApp {
                                                     pal.btn_bg,
                                                     if can_up { pal.active_bg } else { pal.btn_bg },
                                                     if can_up { pal.text_primary } else { disabled_fg },
-                                                    "Move frame up",
+                                                    tr("Move frame up"),
                                                 )
                                                 .clicked()
                                                     && can_up
@@ -7433,7 +7532,7 @@ impl GViewerApp {
                                                     pal.btn_bg,
                                                     if can_dn { pal.active_bg } else { pal.btn_bg },
                                                     if can_dn { pal.text_primary } else { disabled_fg },
-                                                    "Move frame down",
+                                                    tr("Move frame down"),
                                                 )
                                                 .clicked()
                                                     && can_dn
@@ -7449,7 +7548,7 @@ impl GViewerApp {
                                                     pal.btn_bg,
                                                     Color32::from_rgb(248, 224, 224),
                                                     pal.text_primary,
-                                                    "Remove frame from animation",
+                                                    tr("Remove frame from animation"),
                                                 )
                                                 .clicked()
                                                 {
@@ -7474,7 +7573,7 @@ impl GViewerApp {
                         ui.horizontal(|ui| {
                             let is_editing = self.anim_builder_editing.is_some();
                             let can_save = self.anim_builder_frames.len() >= 2;
-                            let btn_lbl = if is_editing { "Save" } else { "Create" };
+                            let btn_lbl = if is_editing { tr("Save") } else { tr("Create") };
                             if ui.add_enabled(can_save, egui::Button::new(btn_lbl)).clicked() {
                                 let raw_name = self.anim_builder_name.trim();
                                 let final_name = if raw_name.is_empty() {
@@ -7530,18 +7629,18 @@ impl GViewerApp {
                                 );
                                 close_now = true;
                             }
-                            if ui.button("Cancel").clicked() {
+                            if ui.button(crate::i18n::tr("Cancel")).clicked() {
                                 close_now = true;
                             }
                             if !can_save {
-                                ui.label(RichText::new("Add at least 2 frames").size(10.5).color(pal.text_muted));
+                                ui.label(RichText::new(crate::i18n::tr("Add at least 2 frames")).size(10.5).color(pal.text_muted));
                             }
                             if let Some(ref orig_name) = self.anim_builder_editing.clone() {
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     let del_btn = egui::Button::new(
-                                        RichText::new("Delete").color(Color32::from_rgb(175, 35, 35)),
+                                        RichText::new(crate::i18n::tr("Delete")).color(Color32::from_rgb(175, 35, 35)),
                                     );
-                                    if ui.add(del_btn).on_hover_text("Delete this 4D animation (keeps SEG-Y files)").clicked() {
+                                    if ui.add(del_btn).on_hover_text(crate::i18n::tr("Delete this 4D animation (keeps SEG-Y files)")).clicked() {
                                         self.series_4d.retain(|x| x.name != *orig_name);
                                         for ws in &mut self.workspaces {
                                             for w in &mut ws.windows {
@@ -7569,7 +7668,7 @@ impl GViewerApp {
         // Configuration Integrity Warning Dialog
         if let Some(warn_text) = self.config_warning.clone() {
             let mut dismiss = false;
-            egui::Window::new("Config Integrity Warning")
+            egui::Window::new(crate::i18n::tr("Config Integrity Warning"))
                 .fade_out(false)
                 .collapsible(false)
                 .resizable(true)
@@ -7581,7 +7680,7 @@ impl GViewerApp {
                         let wcol = Color32::from_rgb(190, 75, 20);
                         paint_icon(ui.painter(), wr, egui_phosphor::regular::WARNING, 16.0, wcol);
                         ui.label(
-                            RichText::new("Workspace config check failed")
+                            RichText::new(crate::i18n::tr("Workspace config check failed"))
                                 .strong()
                                 .size(13.0)
                                 .color(wcol),
@@ -7590,7 +7689,7 @@ impl GViewerApp {
                     ui.add_space(6.0);
                     ui.label(RichText::new(&warn_text).size(11.5).color(pal.text_primary));
                     ui.add_space(10.0);
-                    if ui.button("OK (Use Fresh Workspace)").clicked() {
+                    if ui.button(crate::i18n::tr("OK (Use Fresh Workspace)")).clicked() {
                         dismiss = true;
                     }
                 });
@@ -7604,19 +7703,19 @@ impl GViewerApp {
         if self.confirm_reset_config {
             let mut do_reset = false;
             let mut cancel = false;
-            egui::Window::new("Reset Saved Layout?")
+            egui::Window::new(crate::i18n::tr("Reset Saved Layout?"))
                 .fade_out(false)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
                 .show(ctx, |ui| {
-                    ui.label("Reset all saved workspaces, window layouts, and display settings to defaults?");
+                    ui.label(crate::i18n::tr("Reset all saved workspaces, window layouts, and display settings to defaults?"));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if ui.button("Reset").clicked() {
+                        if ui.button(crate::i18n::tr("Reset")).clicked() {
                             do_reset = true;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(crate::i18n::tr("Cancel")).clicked() {
                             cancel = true;
                         }
                     });
@@ -7631,17 +7730,17 @@ impl GViewerApp {
 
         // About Simple Seismic Viewer (non-macOS / headless)
         if self.show_about {
-            egui::Window::new("About Simple Seismic Viewer")
+            egui::Window::new(crate::i18n::tr("About Simple Seismic Viewer"))
                 .fade_out(false)
                 .collapsible(false)
                 .resizable(false)
                 .show(ctx, |ui| {
-                    ui.label(RichText::new("Simple Seismic Viewer").strong().size(15.0));
-                    ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+                    ui.label(RichText::new(crate::i18n::tr("Simple Seismic Viewer")).strong().size(15.0));
+                    ui.label(i18n::tr_version(env!("CARGO_PKG_VERSION")));
                     ui.add_space(4.0);
-                    ui.label("Cross-platform 2D/3D/4D seismic data viewer (SEG-Y, Zarr, MDIO).");
+                    ui.label(crate::i18n::tr("Cross-platform 2D/3D/4D seismic data viewer (SEG-Y, Zarr, MDIO)."));
                     ui.add_space(8.0);
-                    if ui.button("Close").clicked() {
+                    if ui.button(crate::i18n::tr("Close")).clicked() {
                         self.show_about = false;
                     }
                 });
@@ -7719,7 +7818,7 @@ impl GViewerApp {
                         )
                     });
                     if pill_resp
-                        .on_hover_text("Connect to Remote / Switch Connection (Cmd+Shift+O)")
+                        .on_hover_text(crate::i18n::tr("Connect to Remote / Switch Connection (Cmd+Shift+O)"))
                         .clicked()
                     {
                         if self.remote_palette.open {
@@ -7746,33 +7845,58 @@ impl GViewerApp {
                         },
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let mut chosen_lang: Option<Language> = None;
+                        ui.menu_button(
+                            RichText::new(format!(
+                                "{} {}",
+                                egui_phosphor::regular::GLOBE,
+                                self.language.short_code()
+                            ))
+                            .size(10.5)
+                            .color(pal.text_muted),
+                            |ui| {
+                                for lang in Language::ALL {
+                                    let selected = self.language == lang;
+                                    if ui.selectable_label(selected, lang.native_name()).clicked() {
+                                        chosen_lang = Some(lang);
+                                        ui.close_menu();
+                                    }
+                                }
+                            },
+                        )
+                        .response
+                        .on_hover_text(tr("Interface Language"));
+                        if let Some(lang) = chosen_lang {
+                            self.set_language(lang);
+                        }
+                        ui.separator();
                         let stats = self.cache_manager.stats();
                         let net = self.network_telemetry.snapshot();
                         let active_io = self.scheduler.active_requests();
                         let ram_mb = stats.ram_used_bytes as f32 / (1024.0 * 1024.0);
                         let disk_mb = stats.disk_used_bytes as f32 / (1024.0 * 1024.0);
-                        if active_io > 0 && ui.small_button("Stop").on_hover_text("Cancel in-flight slice & remote I/O").clicked() {
+                        if active_io > 0 && ui.small_button(crate::i18n::tr("Stop")).on_hover_text(crate::i18n::tr("Cancel in-flight slice & remote I/O")).clicked() {
                             self.scheduler.cancel_all();
                         }
                         let mut parts = Vec::new();
                         if net.bytes_downloaded > 0 || net.requests_active > 0 {
                             let rate_mb = net.bytes_per_sec as f32 / (1024.0 * 1024.0);
                             let tot_mb = net.bytes_downloaded as f32 / (1024.0 * 1024.0);
-                            parts.push(format!("Net: {rate_mb:.1} MB/s ({tot_mb:.1} MB)"));
+                            parts.push(format!("{}: {rate_mb:.1} MB/s ({tot_mb:.1} MB)", tr("Net")));
                         }
                         if active_io > 0 {
                             parts.push(format!("I/O: {active_io}"));
                         }
                         parts.push(format!("RAM: {ram_mb:.0}/{} MB", self.ram_budget_mb));
-                        parts.push(format!("Disk: {disk_mb:.0} MB"));
-                        parts.push(format!("Hit: {:.0}%", stats.ram_hit_ratio()));
+                        parts.push(format!("{}: {disk_mb:.0} MB", tr("Disk")));
+                        parts.push(format!("{}: {:.0}%", tr("Hit"), stats.ram_hit_ratio()));
                         let cache_lbl = parts.join("  ·  ");
                         if ui
                             .add(
                                 egui::Button::new(RichText::new(cache_lbl).size(10.5).color(pal.text_muted))
                                     .frame(false),
                             )
-                            .on_hover_text("Open Cache & Storage / Network I/O settings")
+                            .on_hover_text(crate::i18n::tr("Open Cache & Storage / Network I/O settings"))
                             .clicked()
                         {
                             self.show_cache_window = !self.show_cache_window;
@@ -7833,33 +7957,27 @@ impl GViewerApp {
                                     );
                                     ui.add_space(6.0);
                                     ui.label(
-                                        RichText::new("No dataset loaded")
+                                        RichText::new(crate::i18n::tr("No dataset loaded"))
                                             .strong()
                                             .size(13.5)
                                             .color(pal.text_primary),
                                     );
                                     ui.label(
-                                        RichText::new("Open a local or remote folder to inspect headers and structure.")
+                                        RichText::new(crate::i18n::tr("Open a local or remote folder to inspect headers and structure."))
                                             .size(11.5)
                                             .color(pal.text_muted),
                                     );
                                     ui.add_space(10.0);
                                     ui.horizontal(|ui| {
                                         if ui
-                                            .button(format!(
-                                                "{} Open Local Folder...",
-                                                egui_phosphor::regular::FOLDER_OPEN
-                                            ))
+                                            .button(format!("{} {}", egui_phosphor::regular::FOLDER_OPEN, tr("Open Local Folder...")))
                                             .clicked()
                                             && !self.headless_mode
                                         {
                                             self.open_folder_dialog();
                                         }
                                         if ui
-                                            .button(format!(
-                                                "{} Connect to Remote...",
-                                                egui_phosphor::regular::PLUGS_CONNECTED
-                                            ))
+                                            .button(format!("{} {}", egui_phosphor::regular::PLUGS_CONNECTED, tr("Connect to Remote...")))
                                             .clicked()
                                         {
                                             self.open_remote_palette(RemotePaletteStep::Connect);
@@ -7903,14 +8021,14 @@ impl GViewerApp {
                                 ui.horizontal_centered(|ui| {
                                     let (dot_r, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
                                     ui.painter().circle_filled(dot_r.center(), 4.0, WORKSPACE_DOT_COLORS[ws_idx]);
-                                    ui.label(RichText::new(format!("Workspace {}", ws_idx + 1)).strong().size(11.5).color(pal.text_primary));
+                                    ui.label(RichText::new(i18n::tr_workspace(ws_idx + 1)).strong().size(11.5).color(pal.text_primary));
                                     ui.separator();
-                                    ui.label(RichText::new("Layout:").size(11.0).color(pal.text_muted));
-                                    if ui.add(egui::DragValue::new(&mut ws.rows).range(1..=20).speed(0.1)).on_hover_text("Rows (N)").changed() {
+                                    ui.label(RichText::new(crate::i18n::tr("Layout:")).size(11.0).color(pal.text_muted));
+                                    if ui.add(egui::DragValue::new(&mut ws.rows).range(1..=20).speed(0.1)).on_hover_text(crate::i18n::tr("Rows (N)")).changed() {
                                         ws.ensure_grid(&mut next_win_id);
                                     }
                                     ui.label(RichText::new("×").size(11.0).color(pal.text_muted));
-                                    if ui.add(egui::DragValue::new(&mut ws.cols).range(1..=20).speed(0.1)).on_hover_text("Columns (M)").changed() {
+                                    if ui.add(egui::DragValue::new(&mut ws.cols).range(1..=20).speed(0.1)).on_hover_text(crate::i18n::tr("Columns (M)")).changed() {
                                         ws.ensure_grid(&mut next_win_id);
                                     }
 
@@ -7919,10 +8037,10 @@ impl GViewerApp {
                                     let mut cur_w_px = (base_col_w * ws.col_weights[cur_c]).max(80.0);
                                     let mut cur_h_px = (base_row_h * ws.row_weights[cur_r]).max(80.0);
                                     ui.separator();
-                                    ui.label(RichText::new("Win:").size(11.0).color(pal.text_muted));
+                                    ui.label(RichText::new(crate::i18n::tr("Win:")).size(11.0).color(pal.text_muted));
                                     if ui
                                         .add(egui::DragValue::new(&mut cur_w_px).speed(6.0).range(80.0..=f32::INFINITY).suffix(" px"))
-                                        .on_hover_text("Active window column width (unbounded)")
+                                        .on_hover_text(crate::i18n::tr("Active window column width (unbounded)"))
                                         .changed()
                                     {
                                         ws.col_weights[cur_c] = (cur_w_px / base_col_w).max(80.0 / base_col_w);
@@ -7930,12 +8048,12 @@ impl GViewerApp {
                                     ui.label(RichText::new("×").size(11.0).color(pal.text_muted));
                                     if ui
                                         .add(egui::DragValue::new(&mut cur_h_px).speed(6.0).range(80.0..=f32::INFINITY).suffix(" px"))
-                                        .on_hover_text("Active window row height (unbounded)")
+                                        .on_hover_text(crate::i18n::tr("Active window row height (unbounded)"))
                                         .changed()
                                     {
                                         ws.row_weights[cur_r] = (cur_h_px / base_row_h).max(80.0 / base_row_h);
                                     }
-                                    if ui.small_button("Fit").on_hover_text("Reset all window sizes to fit workspace").clicked() {
+                                    if ui.small_button(crate::i18n::tr("Fit")).on_hover_text(crate::i18n::tr("Reset all window sizes to fit workspace")).clicked() {
                                         ws.col_weights.fill(1.0);
                                         ws.row_weights.fill(1.0);
                                     }
@@ -7973,25 +8091,19 @@ impl GViewerApp {
                                                     .color(Color32::from_rgb(0, 82, 164)),
                                             );
                                             ui.label(
-                                                RichText::new(format!(
-                                                    "{b_name}: Inline/crossline not found in standard bytes (189/193). Found a 3D grid using bytes {} / {} (est. {} × {}).",
-                                                    cand.inline.byte_1based,
-                                                    cand.crossline.byte_1based,
-                                                    cand.est_nx,
-                                                    cand.est_ny
-                                                ))
+                                                RichText::new(i18n::tr_detect_banner(&b_name, cand.inline.byte_1based, cand.crossline.byte_1based, cand.est_nx, cand.est_ny))
                                                 .size(11.5)
                                                 .color(Color32::from_rgb(20, 45, 78)),
                                             );
-                                            if ui.small_button("Use these").clicked() {
+                                            if ui.small_button(crate::i18n::tr("Use these")).clicked() {
                                                 let mut next_s = cur_s;
                                                 next_s.mapping = cand.apply_to(next_s.mapping);
                                                 banner_apply = Some((b_vi, next_s));
                                             }
-                                            if ui.small_button("Details...").clicked() {
+                                            if ui.small_button(crate::i18n::tr("Details...")).clicked() {
                                                 banner_details = Some(b_vi);
                                             }
-                                            if ui.small_button("Keep as is").clicked() {
+                                            if ui.small_button(crate::i18n::tr("Keep as is")).clicked() {
                                                 banner_dismiss = Some(b_vid);
                                             }
                                         });
@@ -8237,17 +8349,17 @@ impl GViewerApp {
         // Confirmation dialog for removing an object from Window Objects
         if let Some((wid, item_idx, obj_name)) = self.confirm_remove_win_obj.clone() {
             let mut keep_open = true;
-            egui::Window::new("Confirm Remove")
+            egui::Window::new(crate::i18n::tr("Confirm Remove"))
                 .fade_out(false)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
                 .open(&mut keep_open)
                 .show(ctx, |ui| {
-                    ui.label(format!("Remove \"{obj_name}\" from Window #{wid}?"));
+                    ui.label(i18n::tr_remove_from_win_confirm(&obj_name, wid));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if ui.button("Remove").clicked() {
+                        if ui.button(crate::i18n::tr("Remove")).clicked() {
                             if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
                                 if item_idx < w.items.len() {
                                     w.items.remove(item_idx);
@@ -8256,7 +8368,7 @@ impl GViewerApp {
                             }
                             self.confirm_remove_win_obj = None;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(crate::i18n::tr("Cancel")).clicked() {
                             self.confirm_remove_win_obj = None;
                         }
                     });

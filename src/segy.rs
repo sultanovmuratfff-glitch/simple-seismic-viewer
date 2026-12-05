@@ -104,10 +104,10 @@ pub enum Endian {
 
 impl Endian {
     pub fn label(self) -> &'static str {
-        match self {
+        crate::i18n::tr(match self {
             Endian::Big => "Big-endian",
             Endian::Little => "Little-endian",
-        }
+        })
     }
 
     pub fn short_label(self) -> &'static str {
@@ -128,11 +128,11 @@ pub enum EndianChoice {
 
 impl EndianChoice {
     pub fn label(self) -> &'static str {
-        match self {
+        crate::i18n::tr(match self {
             EndianChoice::Auto => "Auto",
             EndianChoice::Big => "Big-endian",
             EndianChoice::Little => "Little-endian",
-        }
+        })
     }
 }
 
@@ -584,12 +584,12 @@ pub enum SliceAxis {
 
 impl SliceAxis {
     pub fn label(self) -> &'static str {
-        match self {
+        crate::i18n::tr(match self {
             SliceAxis::Inline => "Inline",
             SliceAxis::Crossline => "Crossline",
             SliceAxis::TimeSlice => "Z Slice",
             SliceAxis::ArbitraryCut => "Arbitrary Cut",
-        }
+        })
     }
 }
 
@@ -604,13 +604,13 @@ pub enum HeaderPlotField {
 
 impl HeaderPlotField {
     pub fn label(self) -> &'static str {
-        match self {
+        crate::i18n::tr(match self {
             HeaderPlotField::Offset => "Offset (m)",
             HeaderPlotField::CdpX => "CDP X",
             HeaderPlotField::Elevation => "Elevation (m)",
             HeaderPlotField::InlineOrXline => "Inline / Xline",
             HeaderPlotField::TraceId => "Trace Seq",
-        }
+        })
     }
 }
 

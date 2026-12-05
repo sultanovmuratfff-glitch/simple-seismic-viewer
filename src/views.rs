@@ -62,7 +62,7 @@ pub fn render_location_map(
         painter.text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
-            "No trace geometry loaded.",
+            crate::i18n::tr("No trace geometry loaded."),
             FontId::proportional(14.0),
             Color32::GRAY,
         );
@@ -202,14 +202,14 @@ pub fn render_spectrum_and_dsp(
     ui.horizontal(|ui| {
         ui.group(|ui| {
             ui.set_min_width(280.0);
-            ui.heading("DSP & Resampling");
+            ui.heading(crate::i18n::tr("DSP & Resampling"));
             ui.separator();
 
-            if ui.checkbox(agc_enabled, "Enable AGC").changed() {
+            if ui.checkbox(agc_enabled, crate::i18n::tr("Enable AGC")).changed() {
                 *need_reprocess = true;
             }
             ui.horizontal(|ui| {
-                ui.label("Type:");
+                ui.label(crate::i18n::tr("Type:"));
                 if ui.radio_value(gagc_mode, false, "RMS AGC").changed() {
                     *need_reprocess = true;
                 }
@@ -218,24 +218,24 @@ pub fn render_spectrum_and_dsp(
                 }
             });
             if ui
-                .add(egui::Slider::new(agc_win_ms, 40.0..=600.0).text("Window (ms)"))
+                .add(egui::Slider::new(agc_win_ms, 40.0..=600.0).text(crate::i18n::tr("Window (ms)")))
                 .changed()
             {
                 *need_reprocess = true;
             }
 
             ui.separator();
-            if ui.checkbox(bp_enabled, "Bandpass Filter (Ormsby Hz)").changed() {
+            if ui.checkbox(bp_enabled, crate::i18n::tr("Bandpass Filter (Ormsby Hz)")).changed() {
                 *need_reprocess = true;
             }
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 for (lbl, f) in ["f1", "f2", "f3", "f4"].iter().zip(bp_freqs.iter_mut()) {
                     ui.label(RichText::new(*lbl).size(10.5).color(Color32::from_rgb(80, 90, 105)))
-                        .on_hover_text("Ormsby bandpass corners (Hz): f1 Low-cut, f2 Low-pass, f3 High-pass, f4 High-cut");
+                        .on_hover_text(crate::i18n::tr("Ormsby bandpass corners (Hz): f1 Low-cut, f2 Low-pass, f3 High-pass, f4 High-cut"));
                     if ui
                         .add(egui::DragValue::new(f).speed(0.5).range(0.0..=250.0).suffix(" Hz"))
-                        .on_hover_text("Ormsby bandpass corners (Hz): f1 Low-cut, f2 Low-pass, f3 High-pass, f4 High-cut")
+                        .on_hover_text(crate::i18n::tr("Ormsby bandpass corners (Hz): f1 Low-cut, f2 Low-pass, f3 High-pass, f4 High-cut"))
                         .changed()
                     {
                         *need_reprocess = true;
@@ -244,17 +244,17 @@ pub fn render_spectrum_and_dsp(
             });
 
             ui.separator();
-            ui.label(format!("Current dt: {:.2} ms  ({} samples)", vol.dt_ms, vol.nz));
+            ui.label(crate::i18n::tr_current_dt(vol.dt_ms, vol.nz));
             ui.horizontal(|ui| {
-                ui.label("Target dt (ms):");
+                ui.label(crate::i18n::tr("Target dt (ms):"));
                 ui.add(egui::DragValue::new(resample_dt).speed(0.25).range(0.25..=16.0));
-                if ui.button("Resample & Apply").clicked() {
+                if ui.button(crate::i18n::tr("Resample & Apply")).clicked() {
                     let resampled = resample_volume(vol, *resample_dt);
                     *vol = resampled;
                     *status_msg = format!("Resampled to {:.2} ms ({} samples)", vol.dt_ms, vol.nz);
                 }
             });
-            if ui.button("Save SEG-Y...").clicked() {
+            if ui.button(crate::i18n::tr("Save SEG-Y...")).clicked() {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter("SEG-Y", &["sgy", "segy"])
                     .set_file_name("exported_resampled.sgy")
@@ -269,7 +269,7 @@ pub fn render_spectrum_and_dsp(
         });
 
         ui.vertical(|ui| {
-            ui.heading("Amplitude Spectrum (dB vs Hz)");
+            ui.heading(crate::i18n::tr("Amplitude Spectrum (dB vs Hz)"));
             let avail = ui.available_rect_before_wrap();
             let spec_rect = Rect::from_min_size(avail.min, Vec2::new(avail.width().max(320.0), avail.height().max(260.0)));
             let painter = ui.painter_at(spec_rect);
@@ -376,7 +376,7 @@ fn render_header_field_picker(
                     *field = std_f;
                 }
             }
-            if ui.selectable_label(is_custom, "Custom byte offset...").clicked() && !is_custom {
+            if ui.selectable_label(is_custom, crate::i18n::tr("Custom byte offset...")).clicked() && !is_custom {
                 *field = SegyHeaderField::Custom {
                     name: "Custom".to_string(),
                     byte_offset_1based: 205,
@@ -395,7 +395,7 @@ fn render_header_field_picker(
         let mut off_u = *byte_offset_1based as u32;
         if ui
             .add(egui::DragValue::new(&mut off_u).range(1..=239).speed(1))
-            .on_hover_text("1-based SEG-Y trace header byte offset (1..=239)")
+            .on_hover_text(crate::i18n::tr("1-based SEG-Y trace header byte offset (1..=239)"))
             .changed()
         {
             *byte_offset_1based = off_u.clamp(1, 239) as u8;
@@ -419,7 +419,7 @@ pub fn render_segy_filter_panel(
     status_msg: &mut String,
 ) -> bool {
     let Some(active_filter) = vol.source.segy_filter() else {
-        ui.label("Header filtering is only supported for SEG-Y datasets.");
+        ui.label(crate::i18n::tr("Header filtering is only supported for SEG-Y datasets."));
         return false;
     };
     let info = vol.source.segy_multidim_info().unwrap_or_default();
@@ -453,7 +453,7 @@ pub fn render_segy_filter_panel(
             } else {
                 "Scan All Headers"
             })
-            .on_hover_text("Scan trace headers across file to discover varying offsets / shotpoints / folds")
+            .on_hover_text(crate::i18n::tr("Scan trace headers across file to discover varying offsets / shotpoints / folds"))
             .clicked()
         {
             apply_now = true;
@@ -479,7 +479,7 @@ pub fn render_segy_filter_panel(
             .collect();
         if !summary_txt.is_empty() {
             ui.label(
-                RichText::new(format!("Varying: {}", summary_txt.join("  ·  ")))
+                RichText::new(crate::i18n::tr_varying(&summary_txt.join("  ·  ")))
                     .size(10.0)
                     .color(Color32::from_rgb(90, 98, 112)),
             );
@@ -488,14 +488,14 @@ pub fn render_segy_filter_panel(
 
     ui.separator();
     ui.horizontal_wrapped(|ui| {
-        ui.label("X Axis:");
+        ui.label(crate::i18n::tr("X Axis:"));
         render_header_field_picker(ui, ("x_axis", vid), &mut draft.x_axis, Some(&info));
         ui.add_space(6.0);
-        ui.label("Y Axis:");
+        ui.label(crate::i18n::tr("Y Axis:"));
         render_header_field_picker(ui, ("y_axis", vid), &mut draft.y_axis, Some(&info));
     });
     ui.horizontal(|ui| {
-        ui.label("Duplicates per (X, Y) bin:");
+        ui.label(crate::i18n::tr("Duplicates per (X, Y) bin:"));
         ui.radio_value(
             &mut draft.duplicate_policy,
             DuplicatePolicy::First,
@@ -510,8 +510,8 @@ pub fn render_segy_filter_panel(
 
     ui.separator();
     ui.horizontal(|ui| {
-        ui.strong("Trace Header Filters");
-        if ui.small_button("+ Add Filter").clicked() {
+        ui.strong(crate::i18n::tr("Trace Header Filters"));
+        if ui.small_button(crate::i18n::tr("+ Add Filter")).clicked() {
             let default_field = info
                 .varying_headers
                 .iter()
@@ -545,7 +545,7 @@ pub fn render_segy_filter_panel(
 
             let is_eq = matches!(rule.op, HeaderFilterOp::Equals(_));
             egui::ComboBox::from_id_salt(("rule_op", vid, ri))
-                .selected_text(if is_eq { "=" } else { "Range" })
+                .selected_text(if is_eq { "=" } else { crate::i18n::tr("Range") })
                 .width(60.0)
                 .show_ui(ui, |ui| {
                     if ui.selectable_label(is_eq, "=").clicked() && !is_eq {
@@ -555,7 +555,7 @@ pub fn render_segy_filter_panel(
                         };
                         rule.op = HeaderFilterOp::Equals(v);
                     }
-                    if ui.selectable_label(!is_eq, "Range").clicked() && is_eq {
+                    if ui.selectable_label(!is_eq, crate::i18n::tr("Range")).clicked() && is_eq {
                         let v = match rule.op {
                             HeaderFilterOp::Equals(x) => x,
                             HeaderFilterOp::Range { min, .. } => min,
@@ -575,12 +575,12 @@ pub fn render_segy_filter_panel(
                     if let Some(uniq) = uniq_opt {
                         if !uniq.is_empty() {
                             let pos = uniq.iter().position(|&x| x == *val);
-                            if ui.small_button("◀").on_hover_text("Previous unique value").clicked() {
+                            if ui.small_button("◀").on_hover_text(crate::i18n::tr("Previous unique value")).clicked() {
                                 let next_i = pos.map(|p| p.saturating_sub(1)).unwrap_or(0);
                                 *val = uniq[next_i];
                                 apply_now = true;
                             }
-                            if ui.small_button("▶").on_hover_text("Next unique value").clicked() {
+                            if ui.small_button("▶").on_hover_text(crate::i18n::tr("Next unique value")).clicked() {
                                 let next_i = pos
                                     .map(|p| (p + 1).min(uniq.len() - 1))
                                     .unwrap_or(0);
@@ -593,7 +593,7 @@ pub fn render_segy_filter_panel(
                     if let Some(uniq) = uniq_opt {
                         if !uniq.is_empty() {
                             egui::ComboBox::from_id_salt(("rule_val_pick", vid, ri))
-                                .selected_text("Pick")
+                                .selected_text(crate::i18n::tr("Pick"))
                                 .width(64.0)
                                 .show_ui(ui, |ui| {
                                     for &uv in uniq.iter().take(200) {
@@ -613,7 +613,7 @@ pub fn render_segy_filter_panel(
                 }
             }
 
-            if ui.small_button("×").on_hover_text("Remove filter rule").clicked() {
+            if ui.small_button("×").on_hover_text(crate::i18n::tr("Remove filter rule")).clicked() {
                 remove_rule = Some(ri);
             }
         });
@@ -624,10 +624,10 @@ pub fn render_segy_filter_panel(
 
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        if ui.button("Apply Filter").clicked() {
+        if ui.button(crate::i18n::tr("Apply Filter")).clicked() {
             apply_now = true;
         }
-        if ui.button("Reset").clicked() {
+        if ui.button(crate::i18n::tr("Reset")).clicked() {
             reset_now = true;
         }
     });
@@ -680,9 +680,9 @@ fn render_trace_samples_col(
     if let Some((_, _, ref th, ref samps)) = *cached_trace {
         ui.group(|ui| {
             ui.horizontal(|ui| {
-                ui.heading(format!("Trace #{} Values", ti));
+                ui.heading(crate::i18n::tr_trace_values(ti));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("×").on_hover_text("Close trace values").clicked() {
+                    if ui.small_button("×").on_hover_text(crate::i18n::tr("Close trace values")).clicked() {
                         *selected_trace = None;
                     }
                 });
@@ -704,9 +704,9 @@ fn render_trace_samples_col(
                         .striped(true)
                         .num_columns(3)
                         .show(ui, |ui| {
-                            ui.strong("Sample");
+                            ui.strong(crate::i18n::tr("Sample"));
                             ui.strong("Z");
-                            ui.strong("Amplitude");
+                            ui.strong(crate::i18n::tr("Amplitude"));
                             ui.end_row();
                             for (si, &val) in samps.iter().enumerate() {
                                 let t_ms = vol.t0_ms + (si as f32) * vol.dt_ms;
@@ -799,8 +799,8 @@ fn render_segy_geometry_panel(
 
     // Byte order selector
     ui.horizontal(|ui| {
-        ui.label("Byte order:").on_hover_text(
-            "SEG-Y files are usually Big-endian, but Seismic Unix and some PC exports use Little-endian. Auto detects byte order from the file header.",
+        ui.label(crate::i18n::tr("Byte order:")).on_hover_text(
+            crate::i18n::tr("SEG-Y files are usually Big-endian, but Seismic Unix and some PC exports use Little-endian. Auto detects byte order from the file header."),
         );
         let selected_label = match st.draft.endian {
             EndianChoice::Auto => format!(
@@ -808,15 +808,15 @@ fn render_segy_geometry_panel(
                 resolved_endian.label(),
                 endian_source.label()
             ),
-            EndianChoice::Big => "Big-endian".to_string(),
-            EndianChoice::Little => "Little-endian".to_string(),
+            EndianChoice::Big => crate::i18n::tr("Big-endian").to_string(),
+            EndianChoice::Little => crate::i18n::tr("Little-endian").to_string(),
         };
         egui::ComboBox::from_id_salt(("segy_endian_cb", vol_id))
             .width(220.0)
             .selected_text(selected_label)
             .show_ui(ui, |ui| {
                 if ui
-                    .selectable_value(&mut st.draft.endian, EndianChoice::Auto, "Auto (detect)")
+                    .selectable_value(&mut st.draft.endian, EndianChoice::Auto, crate::i18n::tr("Auto (detect)"))
                     .changed()
                 {
                     draft_changed = true;
@@ -848,8 +848,8 @@ fn render_segy_geometry_panel(
             if render_byte_loc_row(
                 ui,
                 "il_type_main",
-                "Inline byte:",
-                "Byte position (1–240) in the 240-byte trace header where the inline number is stored. Standard: 189.",
+                crate::i18n::tr("Inline byte:"),
+                crate::i18n::tr("Byte position (1–240) in the 240-byte trace header where the inline number is stored. Standard: 189."),
                 &mut st.draft.mapping.inline,
                 false,
             ) {
@@ -859,8 +859,8 @@ fn render_segy_geometry_panel(
             if render_byte_loc_row(
                 ui,
                 "xl_type_main",
-                "Crossline byte:",
-                "Byte position (1–240) in the 240-byte trace header where the crossline number is stored. Standard: 193.",
+                crate::i18n::tr("Crossline byte:"),
+                crate::i18n::tr("Byte position (1–240) in the 240-byte trace header where the crossline number is stored. Standard: 193."),
                 &mut st.draft.mapping.crossline,
                 false,
             ) {
@@ -872,8 +872,8 @@ fn render_segy_geometry_panel(
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         if ui
-            .button("Detect automatically")
-            .on_hover_text("Scan sampled traces to find which header bytes form a 3D inline/crossline grid")
+            .button(crate::i18n::tr("Detect automatically"))
+            .on_hover_text(crate::i18n::tr("Scan sampled traces to find which header bytes form a 3D inline/crossline grid"))
             .clicked()
         {
             match vol.source.segy_auto_detect(st.draft.endian) {
@@ -893,7 +893,7 @@ fn render_segy_geometry_panel(
                     } else {
                         st.candidates.clear();
                         st.detect_msg = Some(
-                            "No 3D grid found automatically — enter byte positions manually or check byte order."
+                            crate::i18n::tr("No 3D grid found automatically — enter byte positions manually or check byte order.")
                                 .to_string(),
                         );
                     }
@@ -904,8 +904,8 @@ fn render_segy_geometry_panel(
             }
         }
         if ui
-            .button("Standard (189 / 193)")
-            .on_hover_text("Reset header bytes to the SEG-Y Rev 1 / Rev 2 standard (Inline 189, Crossline 193)")
+            .button(crate::i18n::tr("Standard (189 / 193)"))
+            .on_hover_text(crate::i18n::tr("Reset header bytes to the SEG-Y Rev 1 / Rev 2 standard (Inline 189, Crossline 193)"))
             .clicked()
         {
             st.draft.mapping = SegyHeaderMapping::STANDARD;
@@ -923,7 +923,7 @@ fn render_segy_geometry_panel(
     }
 
     // Advanced fields (types, CDP X/Y, Coordinate scalar)
-    egui::CollapsingHeader::new(RichText::new("Advanced (CDP X/Y, scalar, integer size)").size(11.0))
+    egui::CollapsingHeader::new(RichText::new(crate::i18n::tr("Advanced (CDP X/Y, scalar, integer size)")).size(11.0))
         .id_salt(("segy_geom_adv", vol_id))
         .default_open(false)
         .show(ui, |ui| {
@@ -934,8 +934,8 @@ fn render_segy_geometry_panel(
                     if render_byte_loc_row(
                         ui,
                         "adv_il_type",
-                        "Inline:",
-                        "Inline byte location and integer width (int32 or int16).",
+                        crate::i18n::tr("Inline:"),
+                        crate::i18n::tr("Inline byte location and integer width (int32 or int16)."),
                         &mut st.draft.mapping.inline,
                         true,
                     ) {
@@ -945,8 +945,8 @@ fn render_segy_geometry_panel(
                     if render_byte_loc_row(
                         ui,
                         "adv_xl_type",
-                        "Crossline:",
-                        "Crossline byte location and integer width (int32 or int16).",
+                        crate::i18n::tr("Crossline:"),
+                        crate::i18n::tr("Crossline byte location and integer width (int32 or int16)."),
                         &mut st.draft.mapping.crossline,
                         true,
                     ) {
@@ -956,8 +956,8 @@ fn render_segy_geometry_panel(
                     if render_byte_loc_row(
                         ui,
                         "adv_cdpx_type",
-                        "CDP X:",
-                        "CDP X coordinate byte location (standard: 181, int32).",
+                        crate::i18n::tr("CDP X:"),
+                        crate::i18n::tr("CDP X coordinate byte location (standard: 181, int32)."),
                         &mut st.draft.mapping.cdp_x,
                         true,
                     ) {
@@ -967,8 +967,8 @@ fn render_segy_geometry_panel(
                     if render_byte_loc_row(
                         ui,
                         "adv_cdpy_type",
-                        "CDP Y:",
-                        "CDP Y coordinate byte location (standard: 185, int32).",
+                        crate::i18n::tr("CDP Y:"),
+                        crate::i18n::tr("CDP Y coordinate byte location (standard: 185, int32)."),
                         &mut st.draft.mapping.cdp_y,
                         true,
                     ) {
@@ -978,8 +978,8 @@ fn render_segy_geometry_panel(
                     if render_byte_loc_row(
                         ui,
                         "adv_cs_type",
-                        "Coord scalar:",
-                        "Coordinate scalar byte location (standard: 71, int16).",
+                        crate::i18n::tr("Coord scalar:"),
+                        crate::i18n::tr("Coordinate scalar byte location (standard: 71, int16)."),
                         &mut st.draft.mapping.coord_scalar,
                         true,
                     ) {
@@ -1071,22 +1071,22 @@ fn render_segy_geometry_panel(
     }
 
     ui.add_space(4.0);
-    ui.checkbox(&mut st.apply_to_folder, "Use for all SEG-Y files in this folder")
-        .on_hover_text("Apply these header byte and byte-order settings as the default for all SEG-Y files in the current folder");
+    ui.checkbox(&mut st.apply_to_folder, crate::i18n::tr("Use for all SEG-Y files in this folder"))
+        .on_hover_text(crate::i18n::tr("Apply these header byte and byte-order settings as the default for all SEG-Y files in the current folder"));
 
     let valid = st.draft.validate().is_ok();
     let can_apply = valid && (st.draft != current_settings || st.apply_to_folder);
     ui.horizontal(|ui| {
         if ui
-            .add_enabled(can_apply, egui::Button::new("Apply & Reopen"))
+            .add_enabled(can_apply, egui::Button::new(crate::i18n::tr("Apply & Reopen")))
             .clicked()
         {
             outcome.apply_segy_settings = Some((st.draft, st.apply_to_folder));
         }
         if !current_settings.is_default()
             && ui
-                .button("Reset to auto / standard")
-                .on_hover_text("Remove custom settings for this file and reopen with defaults")
+                .button(crate::i18n::tr("Reset to auto / standard"))
+                .on_hover_text(crate::i18n::tr("Remove custom settings for this file and reopen with defaults"))
                 .clicked()
         {
             outcome.reset_segy_settings = true;
@@ -1186,7 +1186,7 @@ pub fn render_headers_view(
                     .id_salt("hdr_col0_scroll")
                     .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.heading("EBCDIC Textual Header");
+                    ui.heading(crate::i18n::tr("EBCDIC Textual Header"));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let endian_tag = vol
                             .source
@@ -1225,25 +1225,25 @@ pub fn render_headers_view(
                         .segy_read_settings()
                         .map(|(s, e, _)| !s.is_default() || e == Endian::Little)
                         .unwrap_or(false);
-                egui::CollapsingHeader::new(RichText::new("Geometry & Byte Order").strong())
+                egui::CollapsingHeader::new(RichText::new(crate::i18n::tr("Geometry & Byte Order")).strong())
                     .id_salt(("segy_geom_hdr", vol.source.id()))
                     .default_open(geom_default_open)
                     .show(ui, |ui| {
                         render_segy_geometry_panel(ui, vol, segy_editor, &mut outcome);
                     });
                 ui.separator();
-                ui.heading("Binary Header (400 bytes)");
+                ui.heading(crate::i18n::tr("Binary Header (400 bytes)"));
                 egui::Grid::new("bin_hdr_grid")
                     .num_columns(2)
                     .striped(true)
                     .show(ui, |ui| {
-                        ui.label("Job ID:");
+                        ui.label(crate::i18n::tr("Job ID:"));
                         ui.add(egui::DragValue::new(&mut vol.bin_header.job_id));
                         ui.end_row();
-                        ui.label("Line Number:");
+                        ui.label(crate::i18n::tr("Line Number:"));
                         ui.add(egui::DragValue::new(&mut vol.bin_header.line_number));
                         ui.end_row();
-                        ui.label("Sample Interval (µs):");
+                        ui.label(crate::i18n::tr("Sample Interval (µs):"));
                         if ui
                             .add(egui::DragValue::new(&mut vol.bin_header.sample_interval_us))
                             .changed()
@@ -1251,24 +1251,24 @@ pub fn render_headers_view(
                             vol.dt_ms = (vol.bin_header.sample_interval_us.max(100) as f32) / 1000.0;
                         }
                         ui.end_row();
-                        ui.label("Samples / Trace:");
+                        ui.label(crate::i18n::tr("Samples / Trace:"));
                         ui.label(format!("{}", vol.bin_header.samples_per_trace));
                         ui.end_row();
-                        ui.label("Data Sample Format:");
+                        ui.label(crate::i18n::tr("Data Sample Format:"));
                         ui.add(egui::DragValue::new(&mut vol.bin_header.data_sample_format).range(1..=16));
                         ui.end_row();
-                        ui.label("Measurement System (1=m, 2=ft):");
+                        ui.label(crate::i18n::tr("Measurement System (1=m, 2=ft):"));
                         ui.add(egui::DragValue::new(&mut vol.bin_header.measurement_system).range(1..=2));
                         ui.end_row();
                     });
-                if ui.button("Apply Header Changes").clicked() {
+                if ui.button(crate::i18n::tr("Apply Header Changes")).clicked() {
                     vol.bin_header.sync_to_raw();
                     *status_msg = "Updated EBCDIC & Binary headers in memory.".to_string();
                 }
 
                 ui.separator();
                 egui::CollapsingHeader::new(
-                    RichText::new("Header Filters").strong(),
+                    RichText::new(crate::i18n::tr("Header Filters")).strong(),
                 )
                 .default_open(
                     vol.source
@@ -1286,7 +1286,7 @@ pub fn render_headers_view(
         } else {
             col0_ui.group(|ui| {
                 ui.horizontal(|ui| {
-                    ui.heading(format!("{} Structure & Hierarchy", kind.label()));
+                    ui.heading(crate::i18n::tr_structure_hierarchy(kind.label()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
                             RichText::new(&inspection.format_summary)
@@ -1300,8 +1300,8 @@ pub fn render_headers_view(
                     .num_columns(2)
                     .striped(true)
                     .show(ui, |ui| {
-                        ui.strong("Path / Node");
-                        ui.strong("Description");
+                        ui.strong(crate::i18n::tr("Path / Node"));
+                        ui.strong(crate::i18n::tr("Description"));
                         ui.end_row();
                         for (path, desc) in &inspection.structure_tree {
                             ui.label(RichText::new(path).monospace().strong());
@@ -1311,7 +1311,7 @@ pub fn render_headers_view(
                     });
 
                 ui.add_space(8.0);
-                ui.heading("Properties & Coordinates");
+                ui.heading(crate::i18n::tr("Properties & Coordinates"));
                 egui::ScrollArea::vertical()
                     .id_salt("insp_props_scroll")
                     .max_height(210.0)
@@ -1330,7 +1330,7 @@ pub fn render_headers_view(
 
                 if let Some(ref json) = inspection.raw_metadata_json {
                     ui.add_space(8.0);
-                    ui.label(RichText::new("Metadata Attributes / Schema JSON (read-only)").strong().size(12.5));
+                    ui.label(RichText::new(crate::i18n::tr("Metadata Attributes / Schema JSON (read-only)")).strong().size(12.5));
                     let mut json_ro = json.as_str();
                     egui::ScrollArea::vertical()
                         .id_salt("insp_json_scroll")
@@ -1351,27 +1351,27 @@ pub fn render_headers_view(
             let page_start = *trace_page * PAGE_SIZE;
             ui.horizontal(|ui| {
                 let title = if kind == DatasetKind::Segy {
-                    format!("Trace Headers ({} traces)", vol.n_traces)
+                    crate::i18n::tr_trace_headers_count(vol.n_traces)
                 } else {
-                    format!("Coordinate & Trace Index ({} traces)", vol.n_traces)
+                    crate::i18n::tr_coord_index_count(vol.n_traces)
                 };
                 ui.label(RichText::new(title).strong().size(12.5));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .small_button(egui_phosphor::regular::CARET_RIGHT)
-                        .on_hover_text("Next page")
+                        .on_hover_text(crate::i18n::tr("Next page"))
                         .clicked()
                         && *trace_page + 1 < total_pages
                     {
                         *trace_page += 1;
                     }
                     ui.label(
-                        RichText::new(format!("Page {}/{}", *trace_page + 1, total_pages))
+                        RichText::new(crate::i18n::tr_page(*trace_page + 1, total_pages))
                             .size(11.0),
                     );
                     if ui
                         .small_button(egui_phosphor::regular::CARET_LEFT)
-                        .on_hover_text("Previous page")
+                        .on_hover_text(crate::i18n::tr("Previous page"))
                         .clicked()
                         && *trace_page > 0
                     {
@@ -1385,7 +1385,7 @@ pub fn render_headers_view(
                                     .range(0..=vol.n_traces - 1)
                                     .prefix("#"),
                             )
-                            .on_hover_text("Jump to trace #")
+                            .on_hover_text(crate::i18n::tr("Jump to trace #"))
                             .changed()
                         {
                             *selected_trace = Some(jump_val);
@@ -1395,7 +1395,7 @@ pub fn render_headers_view(
                 });
             });
             ui.label(
-                RichText::new("Out-of-core paged view — click a row to load & inspect trace samples")
+                RichText::new(crate::i18n::tr("Out-of-core paged view — click a row to load & inspect trace samples"))
                     .size(10.5)
                     .color(Color32::from_rgb(98, 108, 124)),
             );

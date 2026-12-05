@@ -16,11 +16,11 @@ pub enum EndianSource {
 
 impl EndianSource {
     pub fn label(self) -> &'static str {
-        match self {
+        crate::i18n::tr(match self {
             EndianSource::Rev2Marker => "SEG-Y rev2 marker",
             EndianSource::HeaderHeuristic => "auto-detected",
             EndianSource::FallbackBig => "default",
-        }
+        })
     }
 }
 

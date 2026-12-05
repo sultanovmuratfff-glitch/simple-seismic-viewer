@@ -597,8 +597,8 @@ pub fn render_cube_3d(
         let (p_il, _) = project(Vec3::new(0.0, -hy - 0.08, hz + 0.05), state.yaw_deg, state.pitch_deg, center, scale);
         let (p_xl, _) = project(Vec3::new(hx + 0.08, 0.0, hz + 0.05), state.yaw_deg, state.pitch_deg, center, scale);
         let (p_tm, _) = project(Vec3::new(-hx + 0.02, -hy + 0.02, 0.0), state.yaw_deg, state.pitch_deg, center, scale);
-        painter.text(p_il, egui::Align2::CENTER_CENTER, format!("Inline ({})", vol.nx), font.clone(), label_col);
-        painter.text(p_xl, egui::Align2::CENTER_CENTER, format!("Crossline ({})", vol.ny), font.clone(), label_col);
+        painter.text(p_il, egui::Align2::CENTER_CENTER, format!("{} ({})", crate::i18n::tr("Inline"), vol.nx), font.clone(), label_col);
+        painter.text(p_xl, egui::Align2::CENTER_CENTER, format!("{} ({})", crate::i18n::tr("Crossline"), vol.ny), font.clone(), label_col);
         painter.text(p_tm, egui::Align2::LEFT_CENTER, format!("Z ({:.0})", vol.nz as f32 * vol.dt_ms), font, label_col);
     }
 

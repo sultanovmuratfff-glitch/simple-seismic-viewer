@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::cube3d::Cube3DState;
 use crate::dsp::{BlendMode, ClipMode, Colormap};
+use crate::i18n::Language;
 use crate::segy::{ByteLoc, EndianChoice, HeaderInt, SegyHeaderMapping, SegyReadSettings, SliceAxis};
 
 const CONFIG_VERSION: &str = "VISCOPUPPY_CONFIG_V2";
@@ -98,6 +99,7 @@ impl FolderConfig {
 
 #[derive(Clone, Debug)]
 pub struct AppConfig {
+    pub language: Language,
     pub show_sidebar: bool,
     pub sidebar_width: f32,
     pub last_folder: Option<String>,
@@ -107,6 +109,7 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            language: Language::En,
             show_sidebar: true,
             sidebar_width: 220.0,
             last_folder: None,
@@ -539,6 +542,7 @@ impl AppConfig {
         let mut out = String::new();
         out.push_str(CONFIG_VERSION);
         out.push('\n');
+        out.push_str(&format!("LANG|{}\n", self.language.code()));
         out.push_str(&format!("SIDEBAR|{}|{:.1}\n", if self.show_sidebar { 1 } else { 0 }, self.sidebar_width));
         if let Some(lf) = &self.last_folder {
             out.push_str(&format!("LAST_FOLDER|{}\n", escape_field(lf)));
@@ -687,6 +691,14 @@ impl AppConfig {
             let parts: Vec<&str> = line.split('|').collect();
             let tag = parts.first().copied().unwrap_or("");
             match tag {
+                "LANG" => {
+                    if parts.len() != 2 {
+                        return Err(format!("Line {line_no}: invalid LANG record"));
+                    }
+                    if let Some(lang) = Language::from_code(parts[1]) {
+                        cfg.language = lang;
+                    }
+                }
                 "THEME" => {
                     if parts.len() != 2 {
                         return Err(format!("Line {line_no}: invalid THEME record"));

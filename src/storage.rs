@@ -112,11 +112,11 @@ impl LocalIoMode {
     ];
 
     pub fn label(self) -> &'static str {
-        match self {
+        crate::i18n::tr(match self {
             LocalIoMode::Auto => "Auto (mmap)",
             LocalIoMode::Mmap => "mmap",
             LocalIoMode::ChunkedPread => "Chunked pread (Lustre/NFS)",
-        }
+        })
     }
 }
 
@@ -153,10 +153,10 @@ pub enum GeometryStatus {
 impl GeometryStatus {
     pub fn label(self) -> String {
         match self {
-            GeometryStatus::RegularProbed => "Regular O(1)".to_string(),
+            GeometryStatus::RegularProbed => crate::i18n::tr("Regular O(1)").to_string(),
             GeometryStatus::IndexedExact => "Indexed (.idx)".to_string(),
-            GeometryStatus::IrregularUnindexed => "Irregular (2D fallback)".to_string(),
-            GeometryStatus::Indexing(p) => format!("Indexing {:.0}%", (p * 100.0).clamp(0.0, 100.0)),
+            GeometryStatus::IrregularUnindexed => crate::i18n::tr("Irregular (2D fallback)").to_string(),
+            GeometryStatus::Indexing(p) => crate::i18n::tr_indexing_pct((p * 100.0).clamp(0.0, 100.0)),
         }
     }
 }
@@ -178,12 +178,12 @@ impl DatasetKind {
     ];
 
     pub fn label(self) -> &'static str {
-        match self {
+        crate::i18n::tr(match self {
             DatasetKind::Segy => "SEG-Y",
             DatasetKind::Mdio => "MDIO",
             DatasetKind::Zarr => "Zarr",
             DatasetKind::Derived => "Derived",
-        }
+        })
     }
 }
 
@@ -353,10 +353,10 @@ pub enum DuplicatePolicy {
 
 impl DuplicatePolicy {
     pub fn label(self) -> &'static str {
-        match self {
+        crate::i18n::tr(match self {
             DuplicatePolicy::First => "First trace",
             DuplicatePolicy::MeanStack => "Mean stack",
-        }
+        })
     }
 }
 
@@ -908,12 +908,12 @@ pub trait VolumeSource: Send + Sync {
             format_summary: format!("{} · {}", meta.name, self.backend_label()),
             structure_tree: vec![(meta.name.clone(), format!("{}×{}×{}", meta.nx, meta.ny, meta.nz))],
             properties: vec![
-                ("Backend".to_string(), self.backend_label().to_string()),
-                ("Dimensions".to_string(), format!("{} × {} × {}", meta.nx, meta.ny, meta.nz)),
-                ("Traces".to_string(), meta.n_traces.to_string()),
-                ("Sample Step (dt)".to_string(), format!("{:.3} ms", meta.dt_ms)),
-                ("Start Time (t0)".to_string(), format!("{:.3} ms", meta.t0_ms)),
-                ("Amplitude Range".to_string(), format!("[{:.4}, {:.4}]", meta.min_amp, meta.max_amp)),
+                (crate::i18n::tr("Backend").to_string(), self.backend_label().to_string()),
+                (crate::i18n::tr("Dimensions").to_string(), format!("{} × {} × {}", meta.nx, meta.ny, meta.nz)),
+                (crate::i18n::tr("Traces").to_string(), meta.n_traces.to_string()),
+                (crate::i18n::tr("Sample Step (dt)").to_string(), format!("{:.3} ms", meta.dt_ms)),
+                (crate::i18n::tr("Start Time (t0)").to_string(), format!("{:.3} ms", meta.t0_ms)),
+                (crate::i18n::tr("Amplitude Range").to_string(), format!("[{:.4}, {:.4}]", meta.min_amp, meta.max_amp)),
             ],
             raw_metadata_json: None,
         }

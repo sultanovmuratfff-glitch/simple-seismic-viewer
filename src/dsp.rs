@@ -34,7 +34,7 @@ impl Colormap {
     ];
 
     pub fn label(self) -> &'static str {
-        match self {
+        crate::i18n::tr(match self {
             Colormap::RedWhiteBlue => "Red-White-Blue",
             Colormap::BlueWhiteRed => "Blue-White-Red",
             Colormap::Grayscale => "Grayscale",
@@ -44,7 +44,7 @@ impl Colormap {
             Colormap::Viridis => "Viridis",
             Colormap::Inferno => "Inferno",
             Colormap::Plasma => "Plasma",
-        }
+        })
     }
 
     pub fn is_sequential(self) -> bool {
@@ -70,11 +70,11 @@ impl ClipMode {
     ];
 
     pub fn label(self) -> &'static str {
-        match self {
+        crate::i18n::tr(match self {
             ClipMode::SymmetricPercentile => "Sym %",
             ClipMode::AsymmetricPercentile => "Asym %",
             ClipMode::Manual => "Manual",
-        }
+        })
     }
 }
 
@@ -97,13 +97,13 @@ impl BlendMode {
     ];
 
     pub fn label(self) -> &'static str {
-        match self {
+        crate::i18n::tr(match self {
             BlendMode::Alpha => "Alpha",
             BlendMode::WiggleOverColor => "Wiggle / Color",
             BlendMode::SwipeCurtain => "Swipe Curtain",
             BlendMode::Checkerboard => "Checkerboard",
             BlendMode::Interleaved => "Interleaved",
-        }
+        })
     }
 }
 
