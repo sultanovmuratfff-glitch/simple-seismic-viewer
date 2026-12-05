@@ -5,6 +5,10 @@
 <h1 align="center">Simple Seismic Viewer</h1>
 
 <p align="center">
+  <strong>English</strong> · <a href="README.isv.md">Меджусловјанскы</a> · <a href="README.zh-CN.md">简体中文</a>
+</p>
+
+<p align="center">
   Open, explore, and compare <strong>2D, 3D, and 4D seismic surveys</strong> in seconds — on your laptop, your HPC cluster, or cloud storage.
 </p>
 
