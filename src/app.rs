@@ -127,9 +127,7 @@ struct MacMenuBar {
     op_cube_box_id: muda::MenuId,
     op_cutaway_id: muda::MenuId,
     op_cut_plane_id: muda::MenuId,
-    lang_en_id: muda::MenuId,
-    lang_isv_id: muda::MenuId,
-    lang_zh_id: muda::MenuId,
+    lang_ids: Vec<(muda::MenuId, Language)>,
     diff_id: muda::MenuId,
     anim_4d_id: muda::MenuId,
     cache_id: muda::MenuId,
@@ -174,10 +172,12 @@ impl MacMenuBar {
         let reset_config_item = muda::MenuItem::new(tr("Reset Saved Settings..."), true, None);
 
         let lang_sub = muda::Submenu::new(tr("Language"), true);
-        let lang_en = muda::MenuItem::new(Language::En.native_name(), true, None);
-        let lang_isv = muda::MenuItem::new(Language::Isv.native_name(), true, None);
-        let lang_zh = muda::MenuItem::new(Language::ZhCn.native_name(), true, None);
-        let _ = lang_sub.append_items(&[&lang_en, &lang_isv, &lang_zh]);
+        let mut lang_ids = Vec::with_capacity(Language::ALL.len());
+        for lang in Language::ALL {
+            let item = muda::MenuItem::new(lang.native_name(), true, None);
+            let _ = lang_sub.append(&item);
+            lang_ids.push((item.id().clone(), lang));
+        }
 
         let ops_sub = muda::Submenu::new(tr("Operations"), true);
         let cmap_rwb = muda::MenuItem::new(tr("Colormap: Red-White-Blue"), true, None);
@@ -266,9 +266,7 @@ impl MacMenuBar {
             op_cube_box_id: op_cube_box.id().clone(),
             op_cutaway_id: op_cutaway.id().clone(),
             op_cut_plane_id: op_cut_plane.id().clone(),
-            lang_en_id: lang_en.id().clone(),
-            lang_isv_id: lang_isv.id().clone(),
-            lang_zh_id: lang_zh.id().clone(),
+            lang_ids,
             diff_id: diff_item.id().clone(),
             anim_4d_id: anim_4d_item.id().clone(),
             cache_id: cache_item.id().clone(),
@@ -700,13 +698,21 @@ impl GViewerApp {
                 "../assets/fonts/NotoSansSC-Regular.otf"
             ))),
         );
+        fonts.font_data.insert(
+            "noto_sans_jp".to_owned(),
+            Arc::new(egui::FontData::from_static(include_bytes!(
+                "../assets/fonts/NotoSansJP-Regular.otf"
+            ))),
+        );
         if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
             fam.insert(0, "noto_sans".to_owned());
             fam.push("noto_sans_sc".to_owned());
+            fam.push("noto_sans_jp".to_owned());
         }
         if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
             fam.push("noto_sans".to_owned());
             fam.push("noto_sans_sc".to_owned());
+            fam.push("noto_sans_jp".to_owned());
         }
         ctx.set_fonts(fonts);
 
@@ -6241,12 +6247,8 @@ impl GViewerApp {
                     self.show_cache_window = true;
                 } else if ev.id == mac_menu.help_id {
                     ctx.open_url(egui::OpenUrl::new_tab(self.docs_url()));
-                } else if ev.id == mac_menu.lang_en_id {
-                    self.set_language(Language::En);
-                } else if ev.id == mac_menu.lang_isv_id {
-                    self.set_language(Language::Isv);
-                } else if ev.id == mac_menu.lang_zh_id {
-                    self.set_language(Language::ZhCn);
+                } else if let Some(&(_, lang)) = mac_menu.lang_ids.iter().find(|(id, _)| *id == ev.id) {
+                    self.set_language(lang);
                 } else if ev.id == mac_menu.reset_config_id {
                     self.confirm_reset_config = true;
                 } else if ev.id == mac_menu.cmap_rwb_id {
