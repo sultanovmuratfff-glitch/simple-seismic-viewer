@@ -888,6 +888,7 @@ impl GViewerApp {
             .map(PathBuf::from)
             .filter(|p| p.is_dir());
 
+        #[cfg(target_os = "macos")]
         let initial_lang = app_config.language;
         let mut app = Self {
             volumes: Vec::new(),
@@ -8533,6 +8534,7 @@ pub fn run_native_app() -> eframe::Result<()> {
         }
     }
 
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut options = eframe::NativeOptions {
         viewport,
         ..Default::default()

@@ -141,23 +141,33 @@ jobs:
         run: ./scripts/ci-release.sh upload "${{ needs.prepare.outputs.release_id }}" dist/*
 
   build-windows-x86_64:
-    name: Build Windows x86_64 (Docker)
+    name: Build Windows x86_64
     needs: prepare
     if: github.event_name == 'push' || inputs.build_windows_x86_64 == true || inputs.build_windows_x86_64 == 'true'
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build Windows x86_64 release in Docker
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build Windows x86_64 release
+        shell: bash
         run: |
-          docker build \
-            -f docker/Dockerfile.windows \
-            --build-arg VERSION="${{ needs.prepare.outputs.version }}" \
-            --output type=local,dest=dist \
-            .
+          set -eux
+          VERSION="${{ needs.prepare.outputs.version }}"
+          cargo build --release --locked
+          mkdir -p dist pkg
+          cp target/release/simple-seismic-viewer.exe pkg/simple-seismic-viewer.exe
+          cp LICENSE README.md pkg/
+          ARCHIVE="SimpleSeismicViewer-${VERSION}-windows-x86_64.zip"
+          (cd pkg && 7z a -tzip -mx=9 "../dist/${ARCHIVE}" simple-seismic-viewer.exe LICENSE README.md)
+          (cd dist && sha256sum "${ARCHIVE}" > "${ARCHIVE}.sha256")
           ls -lh dist
 
       - name: Upload Windows x86_64 assets
+        shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./scripts/ci-release.sh upload "${{ needs.prepare.outputs.release_id }}" dist/*
