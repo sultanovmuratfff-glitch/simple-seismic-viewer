@@ -1,6 +1,6 @@
 # Registro de cambios
 
-Todos los cambios notables visibles para el usuario, lanzamientos y correcciones se registran en [CHANGELOG.md](http://localhost:3000/murellos/ViscopuppyViewer/src/branch/main/CHANGELOG.md) siguiendo [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) y [Semantic Versioning](https://semver.org/).
+Todos los cambios notables visibles para el usuario, lanzamientos y correcciones se registran en [CHANGELOG.md](https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer/blob/main/CHANGELOG.md) siguiendo [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) y [Semantic Versioning](https://semver.org/).
 
 ## Novedades recientes (Sin publicar)
 

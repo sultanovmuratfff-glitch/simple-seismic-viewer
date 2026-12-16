@@ -100,11 +100,12 @@ impl Default for RemotePaletteState {
 
 /// Configurable URL for online documentation (Help -> Documentation).
 pub const DOCS_URL: &str =
-    "http://localhost:3000/murellos/ViscopuppyViewer/src/branch/main/docs/index.md";
+    "https://sultanovmuratfff-glitch.github.io/simple-seismic-viewer/";
 
 #[cfg(target_os = "macos")]
 struct MacMenuBar {
     menu: muda::Menu,
+    language: Language,
     initialized: bool,
     open_folder_id: muda::MenuId,
     connect_remote_id: muda::MenuId,
@@ -136,7 +137,7 @@ struct MacMenuBar {
 
 #[cfg(target_os = "macos")]
 impl MacMenuBar {
-    fn new() -> Self {
+    fn new(language: Language) -> Self {
         use muda::accelerator::{Accelerator, Code, Modifiers};
         let menu = muda::Menu::new();
 
@@ -244,6 +245,7 @@ impl MacMenuBar {
 
         Self {
             menu,
+            language,
             initialized: false,
             open_folder_id: open_folder_item.id().clone(),
             connect_remote_id: connect_remote_item.id().clone(),
@@ -886,6 +888,7 @@ impl GViewerApp {
             .map(PathBuf::from)
             .filter(|p| p.is_dir());
 
+        let initial_lang = app_config.language;
         let mut app = Self {
             volumes: Vec::new(),
             cache_manager,
@@ -980,7 +983,7 @@ impl GViewerApp {
             automation_exit_code,
 
             #[cfg(target_os = "macos")]
-            mac_menu: (!headless_mode).then(MacMenuBar::new),
+            mac_menu: (!headless_mode).then(|| MacMenuBar::new(initial_lang)),
         };
 
         if let Some(dir) = restore_dir {
@@ -1031,7 +1034,7 @@ impl GViewerApp {
         i18n::set_language(lang);
         #[cfg(target_os = "macos")]
         if self.mac_menu.is_some() {
-            self.mac_menu = Some(MacMenuBar::new());
+            self.mac_menu = Some(MacMenuBar::new(lang));
         }
         self.save_current_folder_config();
         let text = self.app_config.serialize_to_string();
@@ -6319,6 +6322,13 @@ impl GViewerApp {
                         w.state_3d.show_cut = !w.state_3d.show_cut;
                     }
                 }
+            }
+            if mac_menu.language != self.language {
+                let mut rebuilt = MacMenuBar::new(self.language);
+                rebuilt.menu.init_for_nsapp();
+                rebuilt.initialized = true;
+                mac_menu = rebuilt;
+                ctx.request_repaint();
             }
             self.mac_menu = Some(mac_menu);
         }

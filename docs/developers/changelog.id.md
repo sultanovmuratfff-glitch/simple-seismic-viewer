@@ -1,6 +1,6 @@
 # Catatan perubahan
 
-Semua perubahan penting yang terlihat pengguna, rilis, dan perbaikan dicatat di [CHANGELOG.md](http://localhost:3000/murellos/ViscopuppyViewer/src/branch/main/CHANGELOG.md) mengikuti [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) dan [Semantic Versioning](https://semver.org/).
+Semua perubahan penting yang terlihat pengguna, rilis, dan perbaikan dicatat di [CHANGELOG.md](https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer/blob/main/CHANGELOG.md) mengikuti [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) dan [Semantic Versioning](https://semver.org/).
 
 ## Sorotan terbaru (Unreleased)
 

@@ -17,7 +17,7 @@
    - `edit_uri: edit/main/docs/`
 2. **`src/app.rs`**: `pub const DOCS_URL` を `https://<github-user>.github.io/simple-seismic-viewer/` に更新します。
 3. **`Cargo.toml`**: `repository` を更新し、`homepage` と `documentation` を追加します。
-4. **ドキュメントと README のリンク**: `README.md`、`docs/get-started/install.md`、`docs/help/support.md`、`docs/developers/changelog.md` 内の `http://localhost:3000/murellos/ViscopuppyViewer` を公開 GitHub URL に置換し、`README.md` に CI / Release / Docs バッジを追加します。
+4. **ドキュメントと README のリンク**: `README.md`、`docs/get-started/install.md`、`docs/help/support.md`、`docs/developers/changelog.md` 内の `https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer` を公開 GitHub URL に置換し、`README.md` に CI / Release / Docs バッジを追加します。
 
 ## 3. GitHub Pages を有効化して初回リリースを公開
 

@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="http://localhost:3000/murellos/ViscopuppyViewer/releases"><img src="https://img.shields.io/badge/download-Releases-0052a4.svg" alt="发行版" /></a>
+  <a href="https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer/releases"><img src="https://img.shields.io/badge/download-Releases-0052a4.svg" alt="发行版" /></a>
   <a href="docs/index.zh.md"><img src="https://img.shields.io/badge/docs-User%20Guide-0052a4.svg" alt="用户文档" /></a>
   <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey.svg" alt="支持平台" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT 许可证" /></a>
@@ -64,7 +64,7 @@ Simple Seismic Viewer 是一款轻量级桌面应用，可瞬时打开 100 GB �
 
 ## 5 分钟快速体验
 
-1. 前往 [发行版页面](http://localhost:3000/murellos/ViscopuppyViewer/releases) **下载** 对应平台的安装包：**macOS** (`.dmg`)、**Windows** (`.zip`) 或 **Linux** (`.tar.gz`) —— 详见 [安装指南](docs/get-started/install.zh.md)。
+1. 前往 [发行版页面](https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer/releases) **下载** 对应平台的安装包：**macOS** (`.dmg`)、**Windows** (`.zip`) 或 **Linux** (`.tar.gz`) —— 详见 [安装指南](docs/get-started/install.zh.md)。
 2. **打开项目文件夹：** 按 `Cmd+O` / `Ctrl+O` 打开本地文件夹，按 `Cmd+Shift+O` / `Ctrl+Shift+O` 连接 SSH 集群或云存储桶，或直接将文件夹拖放到窗口中。
 3. **将数据体拖入视口**，浏览主测线（Inline）、联络线（Crossline）、时间切片，或切换至 **3D** 视图。
 

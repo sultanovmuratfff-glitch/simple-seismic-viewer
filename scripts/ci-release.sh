@@ -66,11 +66,35 @@ case "${cmd}" in
     if [[ "${code}" == "200" ]]; then
       release_id="$(printf '%s' "${body}" | jq -r '.id')"
     elif [[ "${code}" == "404" ]]; then
+      VERSION="${TAG#v}"
+      RELEASE_BODY=""
+      if [[ -f "CHANGELOG.md" ]]; then
+        RELEASE_BODY="$(awk -v ver="${VERSION}" '
+          $0 ~ "^## \\[" ver "\\]" { found=1; next }
+          found && /^## \[/ { exit }
+          found { print }
+        ' CHANGELOG.md)"
+        if [[ -z "${RELEASE_BODY//[$'\t\r\n ']}" ]]; then
+          RELEASE_BODY="$(awk '
+            /^## \[Unreleased\]/ { found=1; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md)"
+        fi
+      fi
+      if [[ -z "${RELEASE_BODY//[$'\t\r\n ']}" ]]; then
+        RELEASE_BODY="Release ${TAG} of Simple Seismic Viewer."
+      else
+        RELEASE_BODY="${RELEASE_BODY}
+
+---
+Full changelog: [CHANGELOG.md](https://github.com/${GITHUB_REPOSITORY}/blob/main/CHANGELOG.md)"
+      fi
       payload="$(jq -nc \
         --arg tag "${TAG}" \
         --arg name "Simple Seismic Viewer ${TAG}" \
         --arg target "${TARGET_COMMIT}" \
-        --arg body "Release ${TAG} of Simple Seismic Viewer." \
+        --arg body "${RELEASE_BODY}" \
         --argjson prerelease "${PRERELEASE}" \
         '{tag_name: $tag, target_commitish: $target, name: $name, body: $body, draft: true, prerelease: $prerelease}')"
       create_resp="$(api_request POST "${API_BASE}/releases" "${payload}")"

@@ -2,7 +2,7 @@
 
 Simple Seismic Viewer распространяется как единое автономное приложение для **macOS**, **Windows** и **Linux** — не требуется окружение Python, база данных или установка серверной части на кластере.
 
-Скачайте последний архив релиза для вашей операционной системы со [страницы релизов](http://localhost:3000/murellos/ViscopuppyViewer/releases).
+Скачайте последний архив релиза для вашей операционной системы со [страницы релизов](https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer/releases).
 
 === "macOS"
 

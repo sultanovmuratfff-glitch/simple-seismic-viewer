@@ -5,7 +5,7 @@ edition = "2021"
 description = "Cross-platform 2D/3D SEG-Y seismic viewer built with Rust and egui"
 license = "MIT"
 readme = "README.md"
-repository = "http://localhost:3000/murellos/ViscopuppyViewer"
+repository = "https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer"
 keywords = ["seismic", "segy", "geophysics", "viewer", "egui"]
 categories = ["science", "visualization", "gui"]
 

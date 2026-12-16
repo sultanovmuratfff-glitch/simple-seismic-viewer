@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="http://localhost:3000/murellos/ViscopuppyViewer/releases"><img src="https://img.shields.io/badge/download-Releases-0052a4.svg" alt="Releases" /></a>
+  <a href="https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer/releases"><img src="https://img.shields.io/badge/download-Releases-0052a4.svg" alt="Releases" /></a>
   <a href="docs/index.ja.md"><img src="https://img.shields.io/badge/docs-User%20Guide-0052a4.svg" alt="Documentation" /></a>
   <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey.svg" alt="Platforms" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License" /></a>
@@ -64,7 +64,7 @@ Simple Seismic Viewer は、100 GB を超える大規模サーベイを即座に
 
 ## 5 分で試す
 
-1. [Releases](http://localhost:3000/murellos/ViscopuppyViewer/releases) から **macOS** (`.dmg`)、**Windows** (`.zip`)、または **Linux** (`.tar.gz`) 向けパッケージをダウンロードします。詳細は [インストール](docs/get-started/install.ja.md) を参照してください。
+1. [Releases](https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer/releases) から **macOS** (`.dmg`)、**Windows** (`.zip`)、または **Linux** (`.tar.gz`) 向けパッケージをダウンロードします。詳細は [インストール](docs/get-started/install.ja.md) を参照してください。
 2. **プロジェクトフォルダを開く:** ローカルフォルダは `Cmd+O` / `Ctrl+O`、SSH クラスタやクラウドバケットは `Cmd+Shift+O` / `Ctrl+Shift+O` を押すか、ウィンドウへフォルダをドラッグ＆ドロップします。
 3. **サーベイをビューポートへドラッグ** し、インライン、クロスライン、タイムスライスを切り替えたり、**3D** 表示に切り替えたりできます。
 

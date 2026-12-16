@@ -1,6 +1,6 @@
 # 更新日志
 
-所有面向用户的重要变更、版本发布与缺陷修复均记录于 [CHANGELOG.md](http://localhost:3000/murellos/ViscopuppyViewer/src/branch/main/CHANGELOG.md)，遵循 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 与 [语义化版本（Semantic Versioning）](https://semver.org/) 规范。
+所有面向用户的重要变更、版本发布与缺陷修复均记录于 [CHANGELOG.md](https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer/blob/main/CHANGELOG.md)，遵循 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 与 [语义化版本（Semantic Versioning）](https://semver.org/) 规范。
 
 ## 近期亮点（未发布）
 

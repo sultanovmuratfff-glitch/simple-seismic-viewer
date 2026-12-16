@@ -1,6 +1,6 @@
 # ヘルプとバグ報告
 
-バグ、想定通りに開けない SEG-Y ファイル、または追加してほしい機能を見つけましたか？ [Issue Tracker](http://localhost:3000/murellos/ViscopuppyViewer/issues) からイシューを作成してください。
+バグ、想定通りに開けない SEG-Y ファイル、または追加してほしい機能を見つけましたか？ [Issue Tracker](https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer/issues) からイシューを作成してください。
 
 ## バグ報告に含める情報
 
@@ -14,4 +14,4 @@
 
 ## セキュリティ上の問題
 
-セキュリティの脆弱性（認証情報の扱いや SSH コマンド解析に関連する問題など）を発見した場合は、[SECURITY.md](http://localhost:3000/murellos/ViscopuppyViewer/src/branch/main/SECURITY.md) の手順に従ってください。
+セキュリティの脆弱性（認証情報の扱いや SSH コマンド解析に関連する問題など）を発見した場合は、[SECURITY.md](https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer/blob/main/SECURITY.md) の手順に従ってください。

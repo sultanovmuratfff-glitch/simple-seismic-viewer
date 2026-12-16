@@ -1,6 +1,6 @@
 # 変更履歴
 
-ユーザーに影響する主な変更点、リリース、修正はすべて [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) および [Semantic Versioning](https://semver.org/) に従って [CHANGELOG.md](http://localhost:3000/murellos/ViscopuppyViewer/src/branch/main/CHANGELOG.md) で管理されています。
+ユーザーに影響する主な変更点、リリース、修正はすべて [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) および [Semantic Versioning](https://semver.org/) に従って [CHANGELOG.md](https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer/blob/main/CHANGELOG.md) で管理されています。
 
 ## 最近のハイライト (Unreleased)
 

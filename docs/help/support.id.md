@@ -1,6 +1,6 @@
 # Dapatkan bantuan & laporkan bug
 
-Menemukan bug, berkas SEG-Y yang tidak terbuka sebagaimana mestinya, atau fitur yang ingin Anda lihat? Buka tiket di [Issue Tracker](http://localhost:3000/murellos/ViscopuppyViewer/issues).
+Menemukan bug, berkas SEG-Y yang tidak terbuka sebagaimana mestinya, atau fitur yang ingin Anda lihat? Buka tiket di [Issue Tracker](https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer/issues).
 
 ## Yang perlu disertakan dalam laporan bug
 
@@ -14,4 +14,4 @@ Semakin banyak konteks yang Anda berikan, semakin cepat kami dapat mereproduksi 
 
 ## Masalah keamanan
 
-Jika Anda menemukan kerentanan keamanan (misalnya terkait penanganan kredensial atau penguraian perintah SSH), ikuti [SECURITY.md](http://localhost:3000/murellos/ViscopuppyViewer/src/branch/main/SECURITY.md).
+Jika Anda menemukan kerentanan keamanan (misalnya terkait penanganan kredensial atau penguraian perintah SSH), ikuti [SECURITY.md](https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer/blob/main/SECURITY.md).

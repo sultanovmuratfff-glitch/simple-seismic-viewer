@@ -17,7 +17,7 @@
    - `edit_uri: edit/main/docs/`
 2. **`src/app.rs`**: обновите `pub const DOCS_URL` на `https://<github-user>.github.io/simple-seismic-viewer/`.
 3. **`Cargo.toml`**: обновите `repository`, а такоже додајте `homepage` и `documentation`.
-4. **Ссыљкы у документацији и README**: замєните `http://localhost:3000/murellos/ViscopuppyViewer` у `README.md`, `docs/get-started/install.md`, `docs/help/support.md` и `docs/developers/changelog.md` на пубљичны URL GitHub, и додајте значкы CI / Release / Docs у `README.md`.
+4. **Ссыљкы у документацији и README**: замєните `https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer` у `README.md`, `docs/get-started/install.md`, `docs/help/support.md` и `docs/developers/changelog.md` на пубљичны URL GitHub, и додајте значкы CI / Release / Docs у `README.md`.
 
 ## 3. Вкључити GitHub Pages и опубљиковати первы релиз
 

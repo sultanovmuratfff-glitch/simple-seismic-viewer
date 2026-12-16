@@ -2,10 +2,10 @@
 # When migrating from Gitea to GitHub Pages, update only the 4 URL fields below.
 site_name: Simple Seismic Viewer
 site_description: Open, explore, and compare 2D, 3D, and 4D seismic datasets — on your laptop, your HPC cluster, or cloud storage.
-site_url: http://127.0.0.1:4400/
-repo_name: murellos/ViscopuppyViewer
-repo_url: http://localhost:3000/murellos/ViscopuppyViewer
-edit_uri: _edit/main/docs/
+site_url: https://sultanovmuratfff-glitch.github.io/simple-seismic-viewer/
+repo_name: sultanovmuratfff-glitch/simple-seismic-viewer
+repo_url: https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer
+edit_uri: edit/main/docs/
 
 copyright: Simple Seismic Viewer · MIT License
 

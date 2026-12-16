@@ -1,6 +1,6 @@
 # Журнал измєнењ
 
-Всє значиме измєнења за користников, релизы и исправљења отслеживајут се у [CHANGELOG.md](http://localhost:3000/murellos/ViscopuppyViewer/src/branch/main/CHANGELOG.md) согласно [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) и [Semantic Versioning](https://semver.org/).
+Всє значиме измєнења за користников, релизы и исправљења отслеживајут се у [CHANGELOG.md](https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer/blob/main/CHANGELOG.md) согласно [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) и [Semantic Versioning](https://semver.org/).
 
 ## Послєдње главне измєнења (Неопубљиковано)
 

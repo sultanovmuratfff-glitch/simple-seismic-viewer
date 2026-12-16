@@ -17,7 +17,7 @@ Proyek ini saat ini menggunakan Gitea lokal selama pengembangan aktif. Saat memu
    - `edit_uri: edit/main/docs/`
 2. **`src/app.rs`**: perbarui `pub const DOCS_URL` ke `https://<github-user>.github.io/simple-seismic-viewer/`.
 3. **`Cargo.toml`**: perbarui `repository`, dan tambahkan `homepage` serta `documentation`.
-4. **Tautan Docs & README**: ganti `http://localhost:3000/murellos/ViscopuppyViewer` di `README.md`, `docs/get-started/install.md`, `docs/help/support.md`, dan `docs/developers/changelog.md` dengan URL GitHub publik, lalu tambahkan lencana CI / Release / Docs ke `README.md`.
+4. **Tautan Docs & README**: ganti `https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer` di `README.md`, `docs/get-started/install.md`, `docs/help/support.md`, dan `docs/developers/changelog.md` dengan URL GitHub publik, lalu tambahkan lencana CI / Release / Docs ke `README.md`.
 
 ## 3. Aktifkan GitHub Pages & publikasikan rilis pertama
 

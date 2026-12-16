@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="http://localhost:3000/murellos/ViscopuppyViewer/releases"><img src="https://img.shields.io/badge/download-Releases-0052a4.svg" alt="Релизы" /></a>
+  <a href="https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer/releases"><img src="https://img.shields.io/badge/download-Releases-0052a4.svg" alt="Релизы" /></a>
   <a href="docs/index.ru.md"><img src="https://img.shields.io/badge/docs-User%20Guide-0052a4.svg" alt="Документация" /></a>
   <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey.svg" alt="Платформы" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="Лицензия MIT" /></a>
@@ -64,7 +64,7 @@ Simple Seismic Viewer — это лёгкое настольное прилож�
 
 ## Попробуйте за 5 минут
 
-1. **Скачайте** пакет для **macOS** (`.dmg`), **Windows** (`.zip`) или **Linux** (`.tar.gz`) со страницы [Релизов](http://localhost:3000/murellos/ViscopuppyViewer/releases) — см. [Установка](docs/get-started/install.ru.md).
+1. **Скачайте** пакет для **macOS** (`.dmg`), **Windows** (`.zip`) или **Linux** (`.tar.gz`) со страницы [Релизов](https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer/releases) — см. [Установка](docs/get-started/install.ru.md).
 2. **Откройте папку проекта:** нажмите `Cmd+O` / `Ctrl+O` для локальной папки, `Cmd+Shift+O` / `Ctrl+Shift+O` для SSH-кластера или облачного бакета, либо просто перетащите папку в окно.
 3. **Перетащите съёмку в окно просмотра** и листайте инлайны, кросслайны, временные срезы (Z-срезы) или переключитесь в **3D**.
 

@@ -17,7 +17,7 @@
    - `edit_uri: edit/main/docs/`
 2. **`src/app.rs`**：将 `pub const DOCS_URL` 更新为 `https://<github-user>.github.io/simple-seismic-viewer/`。
 3. **`Cargo.toml`**：更新 `repository`，并补充 `homepage` 与 `documentation` 字段。
-4. **文档与 README 链接**：将 `README.md`、`docs/get-started/install.md`、`docs/help/support.md` 以及 `docs/developers/changelog.md` 中的 `http://localhost:3000/murellos/ViscopuppyViewer` 替换为公开 GitHub 仓库地址，并在 `README.md` 中添加 CI / Release / Docs 徽章。
+4. **文档与 README 链接**：将 `README.md`、`docs/get-started/install.md`、`docs/help/support.md` 以及 `docs/developers/changelog.md` 中的 `https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer` 替换为公开 GitHub 仓库地址，并在 `README.md` 中添加 CI / Release / Docs 徽章。
 
 ## 3. 启用 GitHub Pages 并发布首个发行版
 

@@ -1,6 +1,6 @@
 # Journal des modifications
 
-Tous les changements notables visibles par les utilisateurs, les versions et les correctifs sont suivis dans [CHANGELOG.md](http://localhost:3000/murellos/ViscopuppyViewer/src/branch/main/CHANGELOG.md) selon [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) et [Semantic Versioning](https://semver.org/).
+Tous les changements notables visibles par les utilisateurs, les versions et les correctifs sont suivis dans [CHANGELOG.md](https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer/blob/main/CHANGELOG.md) selon [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) et [Semantic Versioning](https://semver.org/).
 
 ## Points forts récents (Unreleased)
 

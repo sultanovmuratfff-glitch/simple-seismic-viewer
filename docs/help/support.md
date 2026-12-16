@@ -1,6 +1,6 @@
 # Get help & report a bug
 
-Found a bug, a SEG-Y file that does not open as expected, or a feature you would love to see? Open an issue on the [Issue Tracker](http://localhost:3000/murellos/ViscopuppyViewer/issues).
+Found a bug, a SEG-Y file that does not open as expected, or a feature you would love to see? Open an issue on the [Issue Tracker](https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer/issues).
 
 ## What to include in a bug report
 
@@ -14,4 +14,4 @@ The more context you provide, the faster we can reproduce and fix the issue:
 
 ## Security issues
 
-If you discover a security vulnerability (for example related to credential handling or SSH command parsing), please follow [SECURITY.md](http://localhost:3000/murellos/ViscopuppyViewer/src/branch/main/SECURITY.md).
+If you discover a security vulnerability (for example related to credential handling or SSH command parsing), please follow [SECURITY.md](https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer/blob/main/SECURITY.md).

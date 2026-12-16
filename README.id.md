@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="http://localhost:3000/murellos/ViscopuppyViewer/releases"><img src="https://img.shields.io/badge/download-Releases-0052a4.svg" alt="Rilis" /></a>
+  <a href="https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer/releases"><img src="https://img.shields.io/badge/download-Releases-0052a4.svg" alt="Rilis" /></a>
   <a href="docs/index.id.md"><img src="https://img.shields.io/badge/docs-Panduan%20Pengguna-0052a4.svg" alt="Dokumentasi" /></a>
   <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey.svg" alt="Platform" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="Lisensi MIT" /></a>
@@ -64,7 +64,7 @@ Simple Seismic Viewer adalah satu aplikasi desktop ringan yang membuka survei 10
 
 ## Coba dalam 5 menit
 
-1. **Unduh** paket untuk **macOS** (`.dmg`), **Windows** (`.zip`), atau **Linux** (`.tar.gz`) dari [Releases](http://localhost:3000/murellos/ViscopuppyViewer/releases) — lihat [Instalasi](docs/get-started/install.id.md).
+1. **Unduh** paket untuk **macOS** (`.dmg`), **Windows** (`.zip`), atau **Linux** (`.tar.gz`) dari [Releases](https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer/releases) — lihat [Instalasi](docs/get-started/install.id.md).
 2. **Buka folder proyek:** Tekan `Cmd+O` / `Ctrl+O` untuk folder lokal, `Cmd+Shift+O` / `Ctrl+Shift+O` untuk klaster SSH atau bucket cloud, atau seret folder ke jendela.
 3. **Seret survei ke viewport** dan telusuri Inline, Crossline, Irisan Waktu, atau beralih ke **3D**.
 

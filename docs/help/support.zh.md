@@ -1,6 +1,6 @@
 # 获取帮助与报告缺陷
 
-发现了程序错误、无法按预期打开的 SEG-Y 文件，或有希望新增的功能？欢迎在 [问题追踪器（Issue Tracker）](http://localhost:3000/murellos/ViscopuppyViewer/issues) 提交工单。
+发现了程序错误、无法按预期打开的 SEG-Y 文件，或有希望新增的功能？欢迎在 [问题追踪器（Issue Tracker）](https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer/issues) 提交工单。
 
 ## 缺陷报告应包含的信息
 
@@ -14,4 +14,4 @@
 
 ## 安全漏洞报告
 
-如果您发现了安全漏洞（例如涉及凭据存储或 SSH 命令解析的问题），请遵循 [SECURITY.md](http://localhost:3000/murellos/ViscopuppyViewer/src/branch/main/SECURITY.md) 中的流程进行报告。
+如果您发现了安全漏洞（例如涉及凭据存储或 SSH 命令解析的问题），请遵循 [SECURITY.md](https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer/blob/main/SECURITY.md) 中的流程进行报告。

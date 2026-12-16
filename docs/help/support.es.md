@@ -1,6 +1,6 @@
 # Obtener ayuda e informar de un error
 
-¿Encontraste un error, un archivo SEG-Y que no se abre como esperabas o una funcionalidad que te gustaría ver? Abre una incidencia en el [Issue Tracker](http://localhost:3000/murellos/ViscopuppyViewer/issues).
+¿Encontraste un error, un archivo SEG-Y que no se abre como esperabas o una funcionalidad que te gustaría ver? Abre una incidencia en el [Issue Tracker](https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer/issues).
 
 ## Qué incluir en un informe de error
 
@@ -14,4 +14,4 @@ Cuanto más contexto proporciones, más rápido podremos reproducir y corregir e
 
 ## Problemas de seguridad
 
-Si descubres una vulnerabilidad de seguridad (por ejemplo relacionada con el manejo de credenciales o el análisis de comandos SSH), sigue las indicaciones de [SECURITY.md](http://localhost:3000/murellos/ViscopuppyViewer/src/branch/main/SECURITY.md).
+Si descubres una vulnerabilidad de seguridad (por ejemplo relacionada con el manejo de credenciales o el análisis de comandos SSH), sigue las indicaciones de [SECURITY.md](https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer/blob/main/SECURITY.md).

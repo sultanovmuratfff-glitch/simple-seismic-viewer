@@ -1,6 +1,6 @@
 # История изменений
 
-Все значимые для пользователей изменения, релизы и исправления фиксируются в [CHANGELOG.md](http://localhost:3000/murellos/ViscopuppyViewer/src/branch/main/CHANGELOG.md) в соответствии с [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) и [Semantic Versioning](https://semver.org/).
+Все значимые для пользователей изменения, релизы и исправления фиксируются в [CHANGELOG.md](https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer/blob/main/CHANGELOG.md) в соответствии с [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) и [Semantic Versioning](https://semver.org/).
 
 ## Последние улучшения (Unreleased)
 

@@ -1,6 +1,6 @@
 # Помоч и сообшчење об ошибкє
 
-Најшли баг, фајл SEG-Y, кторы не отвараје се како ожидавало се, или функцију, ктору бысте хотєли видєти? Отворите задачу у [Трекеру задач](http://localhost:3000/murellos/ViscopuppyViewer/issues).
+Најшли баг, фајл SEG-Y, кторы не отвараје се како ожидавало се, или функцију, ктору бысте хотєли видєти? Отворите задачу у [Трекеру задач](https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer/issues).
 
 ## Што вкључити у отчет об ошибкє
 
@@ -14,4 +14,4 @@
 
 ## Проблемы безопасности
 
-Јесли вы обнаружили уязвимость безопасности (например, свєзану с обработкој учотных даных или разбором команд SSH), просимо слєдовати [SECURITY.md](http://localhost:3000/murellos/ViscopuppyViewer/src/branch/main/SECURITY.md).
+Јесли вы обнаружили уязвимость безопасности (например, свєзану с обработкој учотных даных или разбором команд SSH), просимо слєдовати [SECURITY.md](https://github.com/sultanovmuratfff-glitch/simple-seismic-viewer/blob/main/SECURITY.md).
