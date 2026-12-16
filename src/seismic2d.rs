@@ -1331,7 +1331,7 @@ pub fn render_seismic_2d(
             content_rect.left() + (c1 / slice.cols.saturating_sub(1).max(1) as f32) * content_rect.width(),
             content_rect.top() + (r1 / slice.rows.saturating_sub(1).max(1) as f32) * content_rect.height(),
         );
-        let r_stroke = Stroke::new(2.0, Color32::from_rgb(235, 105, 30));
+        let r_stroke = Stroke::new(2.0_f32, Color32::from_rgb(235, 105, 30));
         plot_painter.line_segment([p0, p1], r_stroke);
         plot_painter.circle_filled(p0, 3.5, Color32::from_rgb(235, 105, 30));
         plot_painter.circle_filled(p1, 3.5, Color32::from_rgb(235, 105, 30));
@@ -1344,7 +1344,7 @@ pub fn render_seismic_2d(
         let mid = Pos2::new(0.5 * (p0.x + p1.x), 0.5 * (p0.y + p1.y) - 14.0);
         let g = plot_painter.layout_no_wrap(label, FontId::proportional(11.0), Color32::from_rgb(35, 40, 50));
         let bg = Rect::from_center_size(mid, g.size() + Vec2::new(10.0, 6.0));
-        plot_painter.rect(bg, 4.0, Color32::from_rgba_unmultiplied(255, 250, 240, 235), Stroke::new(1.0, Color32::from_rgb(235, 105, 30)));
+        plot_painter.rect(bg, 4.0, Color32::from_rgba_unmultiplied(255, 250, 240, 235), Stroke::new(1.0_f32, Color32::from_rgb(235, 105, 30)));
         plot_painter.galley(bg.min + Vec2::new(5.0, 3.0), g, Color32::from_rgb(35, 40, 50));
     }
 
