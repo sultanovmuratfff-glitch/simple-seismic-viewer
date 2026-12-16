@@ -6,7 +6,7 @@ WORKDIR /src
 
 RUN set -eux; \
     apt-get update; \
-    apt-get install -y --no-install-recommends mingw-w64 cmake make zip ca-certificates; \
+    apt-get install -y --no-install-recommends mingw-w64 cmake make libclang-dev clang zip ca-certificates; \
     rm -rf /var/lib/apt/lists/*; \
     rustup target add x86_64-pc-windows-gnu
 

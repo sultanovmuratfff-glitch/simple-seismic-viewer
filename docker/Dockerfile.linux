@@ -8,7 +8,7 @@ WORKDIR /src
 RUN set -eux; \
     HOST_ARCH="$(dpkg --print-architecture)"; \
     apt-get update; \
-    apt-get install -y --no-install-recommends binutils ca-certificates cmake g++ make; \
+    apt-get install -y --no-install-recommends binutils ca-certificates cmake g++ make libclang-dev clang; \
     case "${TARGET}" in \
       x86_64-unknown-linux-gnu) \
         if [ "${HOST_ARCH}" != "amd64" ]; then \
