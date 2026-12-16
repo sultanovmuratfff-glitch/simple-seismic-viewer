@@ -59,6 +59,8 @@ OUT_ABS="$(cd "${OUT_DIR}" && pwd)"
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "${WORK_DIR}"' EXIT
 
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
+
 build_target() {
   local target="$1"
   if ! rustup target list --installed | grep -qx "${target}"; then

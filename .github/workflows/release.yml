@@ -31,12 +31,12 @@ on:
       macos_arch:
         description: "macOS target architecture"
         required: false
-        default: "arm64"
+        default: "universal"
         type: choice
         options:
+          - universal
           - arm64
           - x86_64
-          - universal
       draft:
         description: "Create as draft release"
         required: false
@@ -172,7 +172,7 @@ jobs:
 
       - name: Package macOS release
         run: |
-          ARCH="${{ inputs.macos_arch || 'arm64' }}"
+          ARCH="${{ inputs.macos_arch || 'universal' }}"
           if [ "${{ github.event_name }}" = "push" ]; then
             ARCH="universal"
           fi
