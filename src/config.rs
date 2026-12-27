@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::cube3d::Cube3DState;
+use crate::derived::DiffMetric;
 use crate::dsp::{BlendMode, ClipMode, Colormap};
 use crate::i18n::Language;
 use crate::segy::{ByteLoc, EndianChoice, HeaderInt, SegyHeaderMapping, SegyReadSettings, SliceAxis};
@@ -34,8 +35,19 @@ pub struct SavedSeries4D {
     pub frame_names: Vec<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedDerivedVolume {
+    pub name: String,
+    pub metric: DiffMetric,
+    pub file_a: String,
+    pub file_b: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct SavedWindow {
+    pub title: Option<String>,
+    pub comment: Option<String>,
+    pub clip_group: Option<u32>,
     pub render_3d: bool,
     pub show_subpanel: bool,
     pub subpanel_w: f32,
@@ -68,6 +80,7 @@ pub struct SavedWindow {
 
 #[derive(Clone, Debug)]
 pub struct SavedWorkspace {
+    pub name: Option<String>,
     pub rows: usize,
     pub cols: usize,
     pub col_weights: Vec<f32>,
@@ -79,6 +92,7 @@ pub struct SavedWorkspace {
 pub struct FolderConfig {
     pub active_workspace: usize,
     pub series_4d: Vec<SavedSeries4D>,
+    pub derived_volumes: Vec<SavedDerivedVolume>,
     pub workspaces: Vec<SavedWorkspace>,
     pub segy_settings_by_file: HashMap<String, SegyReadSettings>,
     pub segy_settings_folder_default: Option<SegyReadSettings>,
@@ -743,6 +757,7 @@ impl AppConfig {
                         FolderConfig {
                             active_workspace: active_ws,
                             series_4d: Vec::new(),
+                            derived_volumes: Vec::new(),
                             workspaces: Vec::new(),
                             segy_settings_by_file: HashMap::new(),
                             segy_settings_folder_default: None,
@@ -840,6 +855,7 @@ impl AppConfig {
                         return Err(format!("Line {line_no}: too many workspaces in folder"));
                     }
                     fcfg.workspaces.push(SavedWorkspace {
+                        name: None,
                         rows,
                         cols,
                         col_weights,
@@ -896,6 +912,9 @@ impl AppConfig {
                         0.5
                     };
                     ws.windows.push(SavedWindow {
+                        title: None,
+                        comment: None,
+                        clip_group: None,
                         render_3d: parse_bool_strict(parts[2], line_no, "WIN.render_3d")?,
                         show_subpanel: parse_bool_strict(parts[3], line_no, "WIN.show_subpanel")?,
                         subpanel_w,
@@ -1078,6 +1097,9 @@ mod tests {
 
     fn sample_window(items: Vec<SavedWindowObject>) -> SavedWindow {
         SavedWindow {
+            title: None,
+            comment: None,
+            clip_group: None,
             render_3d: false,
             show_subpanel: true,
             subpanel_w: 175.0,
@@ -1150,11 +1172,13 @@ mod tests {
         cfg.folders.insert(
             "/tmp/test_proj".to_string(),
             FolderConfig {
+                derived_volumes: Vec::new(),
                 active_workspace: 0,
                 series_4d: Vec::new(),
                 segy_settings_by_file: HashMap::new(),
                 segy_settings_folder_default: None,
                 workspaces: vec![SavedWorkspace {
+                    name: None,
                     rows: 1,
                     cols: 2,
                     col_weights: vec![1.0, 2.0],
@@ -1235,11 +1259,13 @@ OBJ|legacy_data.sgy|1|1.0000|0|-1.0000|1.0000|0|200.00
         cfg.folders.insert(
             "/tmp/huge".to_string(),
             FolderConfig {
+                derived_volumes: Vec::new(),
                 active_workspace: 0,
                 series_4d: Vec::new(),
                 segy_settings_by_file: HashMap::new(),
                 segy_settings_folder_default: None,
                 workspaces: vec![SavedWorkspace {
+                    name: None,
                     rows: 1,
                     cols: 2,
                     col_weights: vec![25.5, 120.0],
@@ -1286,6 +1312,7 @@ OBJ|legacy_data.sgy|1|1.0000|0|-1.0000|1.0000|0|200.00
         cfg.folders.insert(
             "/tmp/anim_proj".to_string(),
             FolderConfig {
+                derived_volumes: Vec::new(),
                 active_workspace: 0,
                 segy_settings_by_file: HashMap::new(),
                 segy_settings_folder_default: None,
@@ -1298,6 +1325,7 @@ OBJ|legacy_data.sgy|1|1.0000|0|-1.0000|1.0000|0|200.00
                     ],
                 }],
                 workspaces: vec![SavedWorkspace {
+                    name: None,
                     rows: 1,
                     cols: 1,
                     col_weights: vec![1.0],
@@ -1365,6 +1393,9 @@ OBJ|a.sgy|1|1.0000|0|-1.0000|1.0000|0|200.00
         cfg.last_folder = Some(sftp_key.clone());
 
         let base_win = SavedWindow {
+            title: None,
+            comment: None,
+            clip_group: None,
             render_3d: false,
             show_subpanel: true,
             subpanel_w: 160.0,
@@ -1416,6 +1447,7 @@ OBJ|a.sgy|1|1.0000|0|-1.0000|1.0000|0|200.00
             let mut w = base_win.clone();
             w.inline_idx = wi + 1;
             workspaces.push(SavedWorkspace {
+                name: None,
                 rows: 1,
                 cols: 1,
                 col_weights: vec![1.0],
@@ -1426,6 +1458,7 @@ OBJ|a.sgy|1|1.0000|0|-1.0000|1.0000|0|200.00
         cfg.folders.insert(
             sftp_key.clone(),
             FolderConfig {
+                derived_volumes: Vec::new(),
                 active_workspace: 7,
                 series_4d: Vec::new(),
                 segy_settings_by_file: HashMap::new(),
@@ -1493,11 +1526,13 @@ OBJ|a.sgy|1|1.0000|0|-1.0000|1.0000|0|200.00
         cfg.folders.insert(
             fkey.clone(),
             FolderConfig {
+                derived_volumes: Vec::new(),
                 active_workspace: 0,
                 series_4d: Vec::new(),
                 segy_settings_by_file: by_file,
                 segy_settings_folder_default: Some(folder_default),
                 workspaces: vec![SavedWorkspace {
+                    name: None,
                     rows: 1,
                     cols: 1,
                     col_weights: vec![1.0],

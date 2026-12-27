@@ -8,6 +8,7 @@ pub mod derived;
 pub mod dsp;
 pub mod i18n;
 pub mod profiles;
+pub mod project;
 pub mod segy;
 pub mod segy_detect;
 pub mod segy_ooc;
