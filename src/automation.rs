@@ -118,6 +118,26 @@ pub enum AutomationStep {
     SetLinked {
         linked: bool,
     },
+    SetBlendMode {
+        mode: String,
+    },
+    SetClipManual {
+        min: f32,
+        max: f32,
+    },
+    SetShowWiggle {
+        enabled: bool,
+    },
+    SetAgc {
+        enabled: bool,
+        #[serde(default)]
+        window_ms: Option<f32>,
+    },
+    SetWindowTitle {
+        title: String,
+        #[serde(default)]
+        comment: Option<String>,
+    },
     SaveScreenshot {
         path: String,
     },
@@ -179,6 +199,20 @@ pub enum AutomationAction {
     },
     SelectWindow(usize),
     SetLinked(bool),
+    SetBlendMode(String),
+    SetClipManual {
+        min: f32,
+        max: f32,
+    },
+    SetShowWiggle(bool),
+    SetAgc {
+        enabled: bool,
+        window_ms: Option<f32>,
+    },
+    SetWindowTitle {
+        title: String,
+        comment: Option<String>,
+    },
     SaveScreenshot(String),
     RequestExit(i32),
 }
@@ -433,6 +467,26 @@ impl AutomationRunner {
             }
             AutomationStep::SetLinked { linked } => {
                 actions.push(AutomationAction::SetLinked(linked));
+                self.advance();
+            }
+            AutomationStep::SetBlendMode { mode } => {
+                actions.push(AutomationAction::SetBlendMode(mode));
+                self.advance();
+            }
+            AutomationStep::SetClipManual { min, max } => {
+                actions.push(AutomationAction::SetClipManual { min, max });
+                self.advance();
+            }
+            AutomationStep::SetShowWiggle { enabled } => {
+                actions.push(AutomationAction::SetShowWiggle(enabled));
+                self.advance();
+            }
+            AutomationStep::SetAgc { enabled, window_ms } => {
+                actions.push(AutomationAction::SetAgc { enabled, window_ms });
+                self.advance();
+            }
+            AutomationStep::SetWindowTitle { title, comment } => {
+                actions.push(AutomationAction::SetWindowTitle { title, comment });
                 self.advance();
             }
             AutomationStep::SaveScreenshot { path } => {
