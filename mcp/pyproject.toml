@@ -1,0 +1,19 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "simple-seismic-viewer-mcp"
+version = "0.1.0"
+description = "MCP server for generating portable .ssv-project.json visualizations for Simple Seismic Viewer"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "mcp>=1.2.0",
+]
+
+[project.scripts]
+ssv-mcp = "ssv_mcp.server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["ssv_mcp"]
