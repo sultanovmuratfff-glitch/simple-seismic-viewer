@@ -98,4 +98,13 @@ Built in Rust (`eframe` / `egui`, `tokio`, `zarrs`, `object_store`, `openssh-sft
 ## Data credits & License
 
 - Open seismic datasets referenced in tutorials and showcases: **Netherlands Offshore F3 Block** (dGB Earth Sciences / NLOG, CC BY-SA) and **Volve** (Equinor and former Volve license partners, Equinor Open Data Licence).
+## Portable Projects & MCP Server
+
+- **Portable project file (`.ssv-project.json`)**: place a `.ssv-project.json` in any SEG-Y folder to automatically restore named workspaces, window titles/comments, shared clip groups, blend modes, 4D series, and persisted virtual diffs (`A - B`, `|A - B|`, L1/L2/RMS) on open.
+- **Window titles & comments**: right-click any window header → **Add title and comment** (with hover tooltip for comments).
+- **CLI flags**:
+  - `simple-seismic-viewer --open <folder>` — open a folder (and its `.ssv-project.json`) on startup.
+  - `simple-seismic-viewer --automation <script.json>` — run headless automation scripts (alias for `--test-script`).
+- **Python MCP server (`mcp/`)**: install with `pip install -e ./mcp` to expose `ssv-mcp` tools (`ssv_inspect_folder`, `ssv_create_project`, `ssv_add_workspace`, `ssv_create_4d_series`, `ssv_add_derived_volume`, `ssv_validate_project`, `ssv_render_previews`).
+
 - Simple Seismic Viewer is licensed under the [MIT License](LICENSE).
