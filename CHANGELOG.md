@@ -7,7 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-27
+
 ### Added
+- **Portable Project File (`.ssv-project.json`)**:
+  - Added `src/project.rs` JSON schema storing named workspaces, window titles/comments, shared clip groups, blend modes, 4D series, and persisted virtual diff definitions (`raw`, `abs`, `trace_l1`, `trace_l2`, `trace_rms`).
+  - Automatically loads `.ssv-project.json` when opening a folder in Simple Seismic Viewer.
+- **Named Workspaces & Window Title/Comment Context Menu**:
+  - Added `name` to workspace tabs (`SavedWorkspace`) and `title`, `comment`, `clip_group` to windows (`SavedWindow`).
+  - Added right-click context menu on window headers to add/edit/clear a title and comment with hover tooltip display.
+- **CLI Flags & Extended Automation**:
+  - Added `--open <folder>` and `--automation <script.json>` CLI flags in `run_native_app`.
+  - Extended `AutomationStep` with `set_blend_mode`, `set_clip_manual`, `set_show_wiggle`, `set_agc`, and `set_window_title`.
+- **Python MCP Server (`mcp/`)**:
+  - Added installable `simple-seismic-viewer-mcp` package (`pip install -e ./mcp` → `ssv-mcp`) with tools to inspect SEG-Y folders, create/validate `.ssv-project.json`, manage workspaces/4D series/virtual diffs, and render preview screenshots.
+
+### Added (earlier)
 - **Multi-Language Localization (9 Languages: UI, README & MkDocs)**:
   - Added full UI localization (`src/i18n/`) supporting **English**, **Russian (`Русский`)**, **Interslavic Cyrillic (`Меджусловјанскы`)**, **Simplified Chinese (`简体中文`)**, **Japanese (`日本語`)**, **Spanish (`Español`)**, **Brazilian Portuguese (`Português (BR)`)**, **French (`Français`)**, and **Indonesian (`Bahasa Indonesia`)** across menus (including native macOS `muda` menu bar), sidebars, viewport controls, 1D trace/spectrum windows, SEG-Y headers/geometry/filters, Remote Command Palette, and Cache & Storage settings.
   - Embedded SIL OFL `NotoSans-Regular.ttf` (Latin + Extended Cyrillic `ј, љ, њ, є`), `NotoSansSC-Regular.otf` (Simplified Chinese CJK), and `NotoSansJP-Regular.otf` (Japanese CJK) into the binary for reliable cross-platform glyph rendering.
