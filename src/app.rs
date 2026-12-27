@@ -417,6 +417,9 @@ type Cached3DSliceEntry = (usize, f32, f32, f32, Arc<Slice2D>);
 
 struct ViewportWindow {
     id: usize,
+    title: Option<String>,
+    comment: Option<String>,
+    clip_group: Option<u32>,
     render_3d: bool,
     items: Vec<WindowObject>,
     show_subpanel: bool,
@@ -440,6 +443,9 @@ impl ViewportWindow {
     fn new(id: usize) -> Self {
         Self {
             id,
+            title: None,
+            comment: None,
+            clip_group: None,
             render_3d: false,
             items: Vec::new(),
             show_subpanel: true,
@@ -521,6 +527,7 @@ impl ViewportWindow {
 }
 
 struct WorkspaceTab {
+    name: Option<String>,
     rows: usize,
     cols: usize,
     col_weights: Vec<f32>,
@@ -533,6 +540,7 @@ impl WorkspaceTab {
         let id = *next_win_id;
         *next_win_id += 1;
         Self {
+            name: None,
             rows: 1,
             cols: 1,
             col_weights: vec![1.0],
@@ -1095,6 +1103,9 @@ impl GViewerApp {
                         })
                         .collect();
                     saved_wins.push(SavedWindow {
+                        title: win.title.clone(),
+                        comment: win.comment.clone(),
+                        clip_group: win.clip_group,
                         render_3d: win.render_3d,
                         show_subpanel: win.show_subpanel,
                         subpanel_w: win.subpanel_w,
@@ -1126,6 +1137,7 @@ impl GViewerApp {
                     });
                 }
                 saved_ws.push(SavedWorkspace {
+                    name: ws.name.clone(),
                     rows: ws.rows,
                     cols: ws.cols,
                     col_weights: ws.col_weights.clone(),
@@ -1146,6 +1158,7 @@ impl GViewerApp {
                 FolderConfig {
                     active_workspace: self.active_workspace,
                     series_4d: saved_series,
+                    derived_volumes: Vec::new(),
                     workspaces: saved_ws,
                     segy_settings_by_file: self.segy_settings_by_file.clone(),
                     segy_settings_folder_default: self.segy_settings_folder_default,
@@ -1216,6 +1229,7 @@ impl GViewerApp {
 
         for (wi, sws) in fcfg.workspaces.iter().enumerate().take(15) {
             let ws = &mut self.workspaces[wi];
+            ws.name = sws.name.clone();
             ws.rows = sws.rows.clamp(1, 20);
             ws.cols = sws.cols.clamp(1, 20);
             ws.col_weights = sws.col_weights.clone();
@@ -1226,6 +1240,9 @@ impl GViewerApp {
                     break;
                 }
                 let win = &mut ws.windows[wini];
+                win.title = swin.title.clone();
+                win.comment = swin.comment.clone();
+                win.clip_group = swin.clip_group;
                 win.render_3d = swin.render_3d;
                 win.show_subpanel = swin.show_subpanel;
                 win.subpanel_w = swin.subpanel_w;
@@ -2197,6 +2214,9 @@ impl GViewerApp {
         self.watched_remote_uri = None;
         self.reset_project_and_workspaces();
         let fkey = AppConfig::folder_key(&dir);
+        if let Some(Ok(proj_cfg)) = crate::project::ProjectFile::load_from_folder(&dir) {
+            self.app_config.folders.insert(fkey.clone(), proj_cfg);
+        }
         if let Some(fcfg) = self.app_config.folders.get(&fkey) {
             self.segy_settings_by_file = fcfg.segy_settings_by_file.clone();
             self.segy_settings_folder_default = fcfg.segy_settings_folder_default;
@@ -3001,13 +3021,92 @@ impl GViewerApp {
             Pos2::new(hdr_r.left() + 30.0, hdr_r.top()),
             Pos2::new((ctrl_left - 4.0).max(hdr_r.left() + 30.0), hdr_r.bottom()),
         );
+        let display_title = match win.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(t) => format!("#{} {t} — {title_names}", win.id),
+            None => format!("#{} — {title_names}", win.id),
+        };
         ui.painter().with_clip_rect(title_clip).text(
             hdr_r.left_center() + Vec2::new(32.0, 0.0),
             egui::Align2::LEFT_CENTER,
-            format!("#{} — {title_names}", win.id),
+            &display_title,
             FontId::proportional(11.5),
             pal.text_primary,
         );
+        let title_resp = ui.interact(
+            title_clip,
+            egui::Id::new(("win_hdr_title", win.id)),
+            egui::Sense::click(),
+        );
+        if let Some(ref c) = win.comment.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            title_resp.clone().on_hover_text(format!("{display_title}\n{c}"));
+        }
+        let editor_open_id = egui::Id::new(("win_title_editor_open", win.id));
+        let editor_title_id = egui::Id::new(("win_title_editor_title", win.id));
+        let editor_comment_id = egui::Id::new(("win_title_editor_comment", win.id));
+        title_resp.context_menu(|ui| {
+            if ui.button("Добавить заголовок и комментарий").clicked() {
+                ui.data_mut(|d| {
+                    d.insert_temp(editor_open_id, true);
+                    d.insert_temp(editor_title_id, win.title.clone().unwrap_or_default());
+                    d.insert_temp(editor_comment_id, win.comment.clone().unwrap_or_default());
+                });
+                ui.close_menu();
+            }
+            if (win.title.is_some() || win.comment.is_some())
+                && ui.button("Очистить заголовок и комментарий").clicked()
+            {
+                win.title = None;
+                win.comment = None;
+                ui.close_menu();
+            }
+        });
+        let mut editor_open = ui.data_mut(|d| d.get_temp::<bool>(editor_open_id).unwrap_or(false));
+        if editor_open {
+            let mut draft_title =
+                ui.data_mut(|d| d.get_temp::<String>(editor_title_id).unwrap_or_default());
+            let mut draft_comment =
+                ui.data_mut(|d| d.get_temp::<String>(editor_comment_id).unwrap_or_default());
+            let mut save_clicked = false;
+            let mut cancel_clicked = false;
+            egui::Window::new(format!("Заголовок и комментарий — окно #{}", win.id))
+                .collapsible(false)
+                .resizable(false)
+                .open(&mut editor_open)
+                .show(ui.ctx(), |ui| {
+                    ui.label("Заголовок:");
+                    ui.text_edit_singleline(&mut draft_title);
+                    ui.add_space(4.0);
+                    ui.label("Комментарий:");
+                    ui.add(
+                        egui::TextEdit::multiline(&mut draft_comment)
+                            .desired_rows(3)
+                            .desired_width(300.0),
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Сохранить").clicked() {
+                            save_clicked = true;
+                        }
+                        if ui.button("Отмена").clicked() {
+                            cancel_clicked = true;
+                        }
+                    });
+                });
+            if save_clicked {
+                let t = draft_title.trim().to_string();
+                let c = draft_comment.trim().to_string();
+                win.title = if t.is_empty() { None } else { Some(t) };
+                win.comment = if c.is_empty() { None } else { Some(c) };
+                editor_open = false;
+            } else if cancel_clicked {
+                editor_open = false;
+            }
+            ui.data_mut(|d| {
+                d.insert_temp(editor_open_id, editor_open);
+                d.insert_temp(editor_title_id, draft_title);
+                d.insert_temp(editor_comment_id, draft_comment);
+            });
+        }
 
         if ctrl_right - ctrl_left > 80.0 {
             let ctrl_rect = Rect::from_min_max(
@@ -6019,6 +6118,58 @@ impl GViewerApp {
                         w.linked = linked;
                     }
                 }
+                AutomationAction::SetBlendMode(mode) => {
+                    let wid = self.active_win_id;
+                    let bm = crate::project::str_to_blend_mode(&mode);
+                    if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
+                        w.state_2d.blend_mode = bm;
+                        w.state_2d.invalidate_texture();
+                    }
+                }
+                AutomationAction::SetClipManual { min, max } => {
+                    let wid = self.active_win_id;
+                    if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
+                        for it in &mut w.items {
+                            it.clip_mode = crate::dsp::ClipMode::Manual;
+                            it.clip_min = min;
+                            it.clip_max = max;
+                        }
+                        w.state_2d.invalidate_texture();
+                    }
+                }
+                AutomationAction::SetShowWiggle(enabled) => {
+                    let wid = self.active_win_id;
+                    if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
+                        w.state_2d.show_wiggle = enabled;
+                        for it in &mut w.items {
+                            it.show_wiggle = enabled;
+                        }
+                        w.state_2d.invalidate_texture();
+                    }
+                }
+                AutomationAction::SetAgc { enabled, window_ms } => {
+                    let wid = self.active_win_id;
+                    if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
+                        for it in &mut w.items {
+                            it.agc_enabled = enabled;
+                            if let Some(ms) = window_ms {
+                                it.agc_win_ms = ms.clamp(20.0, 1000.0);
+                            }
+                        }
+                        w.state_2d.invalidate_texture();
+                    }
+                }
+                AutomationAction::SetWindowTitle { title, comment } => {
+                    let wid = self.active_win_id;
+                    if let Some(w) = self.active_windows_mut().iter_mut().find(|w| w.id == wid) {
+                        w.title = if title.trim().is_empty() {
+                            None
+                        } else {
+                            Some(title)
+                        };
+                        w.comment = comment.filter(|s| !s.trim().is_empty());
+                    }
+                }
                 AutomationAction::SaveScreenshot(path) => {
                     self.screenshot_path = Some(PathBuf::from(path));
                     self.screenshot_requested = true;
@@ -6530,14 +6681,27 @@ impl GViewerApp {
                                     3.2,
                                     WORKSPACE_DOT_COLORS[wi],
                                 );
+                                let tab_text = self
+                                    .workspaces
+                                    .get(wi)
+                                    .and_then(|w| w.name.as_deref())
+                                    .filter(|s| !s.trim().is_empty())
+                                    .map(|s| s.to_string())
+                                    .unwrap_or_else(|| format!("{}", wi + 1));
                                 ui.painter().text(
                                     Pos2::new(r.left() + 17.0, r.center().y),
                                     egui::Align2::LEFT_CENTER,
-                                    format!("{}", wi + 1),
+                                    &tab_text,
                                     FontId::proportional(11.0),
                                     tc,
                                 );
-                                let ws_lbl = i18n::tr_workspace(wi + 1);
+                                let ws_lbl = self
+                                    .workspaces
+                                    .get(wi)
+                                    .and_then(|w| w.name.as_deref())
+                                    .filter(|s| !s.trim().is_empty())
+                                    .map(|s| s.to_string())
+                                    .unwrap_or_else(|| i18n::tr_workspace(wi + 1));
                                 resp.widget_info(|| {
                                     egui::WidgetInfo::labeled(
                                         egui::WidgetType::Button,
@@ -8439,6 +8603,7 @@ pub fn run_native_app() -> eframe::Result<()> {
     let mut screenshot_path: Option<PathBuf> = None;
     let mut test_script_path: Option<PathBuf> = None;
     let mut config_dir_override: Option<PathBuf> = None;
+    let mut open_folder_path: Option<PathBuf> = None;
     let mut i = 1;
     while i < args.len() {
         if args[i] == "--export-demo" && i + 1 < args.len() {
@@ -8489,8 +8654,11 @@ pub fn run_native_app() -> eframe::Result<()> {
         } else if args[i] == "--screenshot" && i + 1 < args.len() {
             screenshot_path = Some(PathBuf::from(&args[i + 1]));
             i += 2;
-        } else if args[i] == "--test-script" && i + 1 < args.len() {
+        } else if (args[i] == "--test-script" || args[i] == "--automation") && i + 1 < args.len() {
             test_script_path = Some(PathBuf::from(&args[i + 1]));
+            i += 2;
+        } else if args[i] == "--open" && i + 1 < args.len() {
+            open_folder_path = Some(PathBuf::from(&args[i + 1]));
             i += 2;
         } else if args[i] == "--config-dir" && i + 1 < args.len() {
             config_dir_override = Some(PathBuf::from(&args[i + 1]));
@@ -8557,13 +8725,17 @@ pub fn run_native_app() -> eframe::Result<()> {
         "Simple Seismic Viewer",
         options,
         Box::new(move |cc| {
-            Ok(Box::new(GViewerApp::new(
+            let mut app = GViewerApp::new(
                 cc,
                 screenshot_path,
                 config_dir_override,
                 automation,
                 exit_code_for_app,
-            )))
+            );
+            if let Some(dir) = open_folder_path {
+                app.open_local_folder(dir);
+            }
+            Ok(Box::new(app))
         }),
     );
 
